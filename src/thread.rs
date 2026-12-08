@@ -1,7 +1,8 @@
 //! One thread's state of each context it entered, and the fast path of a site.
 
 use crate::alloc::uncounted;
-use crate::context::{Clock, Shared, Tree, BUILTIN};
+use crate::clock::Clock;
+use crate::context::{Shared, Tree, BUILTIN};
 use crate::site::{lock, HIGHEST_LIVE_LEVEL};
 use crate::stream::Item;
 use crate::Site;

@@ -95,6 +95,7 @@
 mod alloc;
 #[cfg(feature = "log")]
 mod bridge;
+mod clock;
 mod context;
 mod events;
 mod guard;
@@ -108,7 +109,8 @@ pub mod units;
 pub use alloc::Alloc;
 #[cfg(feature = "log")]
 pub use bridge::{LogSink, Logger};
-pub use context::{now, Builder, Clock, Context};
+pub use clock::{now, set_clock, Clock, Instant};
+pub use context::{Builder, Context};
 pub use events::{Event, Kind};
 pub use guard::{current, Guard, Handle};
 pub use record::{Calibration, Node, Param, Record, ThreadNodes};
