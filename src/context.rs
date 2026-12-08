@@ -1,6 +1,7 @@
 //! The context: its settings, its tree, and the assembly of the record.
 
 use crate::alloc::uncounted;
+use crate::clock::{now, Clock};
 use crate::events::{Paced, Warnings};
 use crate::record::{Calibration, Node, Param, Record, ThreadNodes};
 use crate::site::{lock, registry, Registry};
@@ -11,9 +12,6 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-
-/// A clock: nanoseconds since an arbitrary fixed origin, non-decreasing.
-pub type Clock = fn() -> u64;
 
 pub(crate) const BUILTIN: [(&str, bool); 10] = [
     ("calls", true),
@@ -42,18 +40,6 @@ fn merge(max: bool, a: u64, b: u64) -> u64 {
     } else {
         a + b
     }
-}
-
-/// The default clock: `std::time::Instant` since the first read in the
-/// process. On wasm32 none, every time is zero: the host passes its own clock
-/// to [`Builder::clock`].
-pub fn now() -> u64 {
-    if cfg!(target_arch = "wasm32") {
-        return 0;
-    }
-    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let epoch = EPOCH.get_or_init(std::time::Instant::now);
-    epoch.elapsed().as_nanos() as u64
 }
 
 pub(crate) struct Shared {
