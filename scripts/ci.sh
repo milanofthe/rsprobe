@@ -7,7 +7,7 @@ export PATH CARGO_TERM_COLOR=always
 run() { echo "== $*"; "$@"; }
 run cargo fmt --all --check
 target_dir=${CARGO_TARGET_DIR:-target}
-for f in "" on alloc log alloc,log; do
+for f in "" on alloc; do
     run cargo clippy --all-targets --features "$f" -- -D warnings
     run cargo test --features "$f"
     run cargo build --release --example wasm_probe --target wasm32-unknown-unknown --features "$f"

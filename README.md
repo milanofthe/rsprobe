@@ -134,8 +134,6 @@ buffer.drain(|event, path| host_log(&event.line(&path).to_string())); // the lin
 
 A Python binding passes each drained event to `logging.getLogger(event.logger(package, path))`, the package and the scope names joined by dots (`rapid.solve.factor`), at `event.level.python()`: 40, 30, 20, 10 and 5 from ERROR to TRACE. The time, the label and the call site go along as fields of the log record, and the threshold of the context follows the effective level of the package's logger, so that Python's own configuration of `logging` sets what the solver records and shows.
 
-With the feature `log`, `rsprobe::Logger` turns records of the `log` facade into events at the current node, and the sink `rsprobe::LogSink` passes events on to `log`.
-
 A context built with `.stream()` also keeps every scope instance, event and `add!` value with its time; `ctx.trace()` writes them as Chrome trace event JSON, which Perfetto, speedscope and the Firefox Profiler open; each span carries its node and the node's parent:
 
 ```rust
