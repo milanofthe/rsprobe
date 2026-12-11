@@ -225,6 +225,8 @@ fn schema_is_checked_and_the_reader_reads_what_the_crate_writes() {
         file: "f",
         line: 3,
         time: 5,
+        at: 5,
+        label: None,
         kind: Kind::Message("x".into()),
     };
     r.warnings = vec![(event, 2)];
@@ -316,6 +318,8 @@ fn warnings_after_the_tree() {
                 file: "f",
                 line,
                 time: 5,
+                at: 5,
+                label: None,
                 kind: Kind::Message(text.into()),
             };
             r.warnings = vec![
@@ -385,6 +389,8 @@ fn the_warning_column_fits_the_longest_node() {
         file: "f",
         line: 3,
         time: 5,
+        at: 5,
+        label: None,
         kind: Kind::Message("small pivot".into()),
     };
     r.warnings = vec![(e.clone(), 1), (Event { node: 0, ..e }, 1)];

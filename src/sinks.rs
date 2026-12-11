@@ -164,7 +164,7 @@ impl Tally {
         let mut sites: Vec<_> = (counts.iter().filter(|(k, _)| k.0 == level))
             .map(|(k, &n)| (k.1, k.2, n))
             .collect();
-        sites.sort_by(|a, b| b.2.cmp(&a.2));
+        sites.sort_by_key(|site| std::cmp::Reverse(site.2));
         sites
     }
 }
