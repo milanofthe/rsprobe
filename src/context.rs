@@ -54,11 +54,45 @@ pub(crate) struct Shared {
     pub(crate) stream: Option<Mutex<Stream>>,
 }
 
+pub(crate) struct RawBox<T>(std::ptr::NonNull<T>);
+
+impl<T: Default> RawBox<T> {
+    pub(crate) fn new() -> Self {
+        RawBox(std::ptr::NonNull::from(Box::leak(Box::<T>::default())))
+    }
+}
+
+impl<T> RawBox<T> {
+    pub(crate) fn ptr(&self) -> *const T {
+        self.0.as_ptr()
+    }
+}
+
+impl<T> std::ops::Deref for RawBox<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: the allocation lives until the drop below, and it is only read or written atomically.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<T> Drop for RawBox<T> {
+    fn drop(&mut self) {
+        // SAFETY: the pointer came from `Box::leak`, and the tree drops each cell once, after every thread that writes it left.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+// SAFETY: the cells are atomics, written and read through shared access only.
+unsafe impl<T: Sync> Send for RawBox<T> {}
+// SAFETY: as above.
+unsafe impl<T: Sync> Sync for RawBox<T> {}
+
 pub(crate) struct Tree {
     parent_site: Vec<(u32, u32)>,
     index: BTreeMap<(u32, u32), u32>,
-    pub(crate) bases: Vec<(u32, u32, Box<Base>)>,
-    pub(crate) extras: Vec<(u32, u32, u32, Box<AtomicU64>)>,
+    pub(crate) bases: Vec<(u32, u32, RawBox<Base>)>,
+    pub(crate) extras: Vec<(u32, u32, u32, RawBox<AtomicU64>)>,
     handles: Vec<bool>,
     params: Vec<(String, Param)>,
 }

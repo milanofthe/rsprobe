@@ -2,7 +2,7 @@
 
 use crate::alloc::uncounted;
 use crate::clock::Clock;
-use crate::context::{Shared, Tree, BUILTIN};
+use crate::context::{RawBox, Shared, Tree, BUILTIN};
 use crate::site::{lock, HIGHEST_LIVE_LEVEL};
 use crate::stream::Item;
 use crate::Site;
@@ -81,10 +81,10 @@ impl Entry {
         self.live.as_ref().expect("entry is current")
     }
 
-    fn cell<T: Default>(&self, keep: impl FnOnce(&mut Tree, Box<T>)) -> *const T {
-        let b = Box::<T>::default();
-        let p: *const T = &*b;
-        keep(&mut lock(&self.shared().tree), b);
+    fn cell<T: Default>(&self, keep: impl FnOnce(&mut Tree, RawBox<T>)) -> *const T {
+        let k = RawBox::<T>::new();
+        let p = k.ptr();
+        keep(&mut lock(&self.shared().tree), k);
         p
     }
 
