@@ -186,7 +186,7 @@ fn a_sink_takes_events_up_to_its_level_as_stamped_lines() {
     assert_eq!(
         lines,
         [
-            "  13.9 us  warn  solve  small pivot",
+            "  5.01 ms  warn  solve  small pivot",
             "   1:00.3  warn  at the root"
         ]
     );
@@ -255,4 +255,60 @@ fn the_buffer_drains_in_order() {
     let texts: Vec<String> = v.into_iter().map(|e| e.1).collect();
     assert_eq!(texts, ["0", "1", "2", "3", "4", "5"]);
     assert!(drained(&buffer).is_empty());
+}
+
+#[test]
+fn a_tally_counts_every_line_per_level_and_site() {
+    let tally = rsprobe::Tally::default();
+    let ctx = Context::builder()
+        .threshold(Level::TRACE)
+        .sink(tally.clone())
+        .build();
+    {
+        let _on = ctx.enter();
+        for i in 0..3 {
+            info!("result {i}");
+            for _ in 0..4 {
+                debug!("phase");
+                trace!("inner");
+            }
+        }
+        warn!("once");
+        warn!("once");
+    }
+    let counts = [Level::WARN, Level::INFO, Level::DEBUG, Level::TRACE].map(|l| tally.at(l));
+    assert_eq!(counts, [2, 3, 12, 12]);
+    let sites = tally.sites(Level::DEBUG);
+    assert_eq!((sites.len(), sites[0].0, sites[0].2), (1, file!(), 12));
+}
+
+#[test]
+fn a_line_carries_the_clock_and_the_label_of_its_context() {
+    let buffer = Buffer::default();
+    let ctx = Context::builder().sink(buffer.clone()).build();
+    ctx.label("30 GHz");
+    {
+        let _on = ctx.enter();
+        let _a = scope!("solve");
+        info!("done");
+    }
+    let mut lines = Vec::new();
+    buffer.drain(|e, path| {
+        assert!(e.at >= e.time);
+        assert_eq!(e.logger("rapid", path), "rapid.solve");
+        assert_eq!(e.logger("rapid", ""), "rapid");
+        lines.push(e.line(&path).to_string());
+    });
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].ends_with("info  30 GHz  solve  done"),
+        "{}",
+        lines[0]
+    );
+}
+
+#[test]
+fn the_levels_pass_to_python_logging_one_to_one() {
+    let python = Level::ALL.map(Level::python);
+    assert_eq!(python, [60, 40, 30, 20, 10, 5]);
 }
