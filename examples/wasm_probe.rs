@@ -20,8 +20,6 @@ fn main() {
         .sink(Stderr::default())
         .sink(buffer.clone())
         .stream();
-    #[cfg(feature = "log")]
-    let b = b.sink(rsprobe::LogSink);
     let ctx = b.build();
     ctx.param("n", black_box(64));
     {
