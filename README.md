@@ -87,7 +87,7 @@ rsprobe::progress!(step, steps);
 
 Progress events of a call site pass at most once a second (`Builder::progress_interval`), counted from the first event of a run, and the closing one (`done == total`) where the run reported before: a loop calls `progress!` every pass, and a run shorter than the interval reports nothing, however often it repeats. A text follows a semicolon and is formatted only when the event passes; a total of 0 stands for one that is not known: `progress!(k, 0; "residual {:.1e}", r)`.
 
-`Stderr` writes one line per event: the time since the context was built, level, path of the node and, after two spaces, the text. On a terminal a line is set in the style of its level (ERROR red, WARN yellow, DEBUG and TRACE dim; not with `NO_COLOR` set) and progress is one line rewritten in place.
+`Stderr` writes one line per event: the time of the clock, level, the label of the context where it has one, path of the node and, after two spaces, the text. On a terminal a line is set in the style of its level (ERROR red, WARN yellow, DEBUG and TRACE dim; not with `NO_COLOR` set) and progress is one line rewritten in place.
 
 ```
   36.0 us  info  transient  4 steps, 2,000 unknowns
@@ -98,6 +98,26 @@ Progress events of a call site pass at most once a second (`Builder::progress_in
 ```
 
 `rsprobe::units` writes numbers for a reader, the same in these lines, in the tool's tables and in a caller's own messages (`info!("{} unknowns", units::count(n as f64))`): `time` from ns in `ns`, `us`, `ms`, `s` and from a minute `m:ss.s` (from an hour `h:mm:ss`), `count` exact with a comma between groups of three digits below one million and in `M`, `G` above, `bytes` in `B`, `kB`, `MB`, `GB`, `share` as `23.2 %`, below 1 percent with two significant digits (`0.03 %`). A number has three digits: three significant ones from 1 up and two decimals below 1, in the largest unit in which it is at least 1 (999.5 us is `1.00 ms`). Only what is shown is rounded: the record, the trace and the sinks' events keep integers in ns and raw counts.
+
+A level says how often a site writes, so that a user reads a short log by default and each level adds one step of detail:
+
+| Level | What it holds | Bound |
+|---|---|---|
+| ERROR, WARN | a failure, or a result that may be wrong | repeats at 1, 10, 100, ... |
+| INFO, the default | what a user follows: the size of the problem, one line per result, the progress and the end of a long run | a few lines per solve, whatever the size of the problem |
+| DEBUG | one summary per phase of a solve | a few lines per phase, whatever the size of the problem |
+| TRACE | everything per call: inner solves, blocks, iterations | none |
+
+A scope follows the rule of a message: one entered once per phase is at DEBUG, one entered per block or per iteration at TRACE. The sink `Tally` counts the events of a run per level and call site, so that a package states its bounds in a test on a reference problem and a line at the wrong level fails that test:
+
+```rust
+let tally = rsprobe::Tally::default();
+let ctx = rsprobe::Context::builder().threshold(rsprobe::Level::DEBUG).sink(tally.clone()).build();
+// ... one solve ...
+assert!(tally.at(rsprobe::Level::INFO) <= 5, "{:?}", tally.sites(rsprobe::Level::INFO));
+```
+
+A line carries the time of the clock, the same for every context of a process, and the label of its context where it has one (`ctx.label("30 GHz")`), so that the lines of solves that run side by side read in order.
 
 The threshold says what is recorded, a sink's level what it is shown: `.sink_at(Level::WARN, Stderr::default())` under a threshold of INFO keeps the scopes, so a warning is shown with its path, without the INFO messages.
 
@@ -111,6 +131,8 @@ let ctx = rsprobe::Context::builder().sink(buffer.clone()).build();
 // ... the solve, on any threads ...
 buffer.drain(|event, path| host_log(&event.line(&path).to_string())); // the line of `Stderr`
 ```
+
+A Python binding passes each drained event to `logging.getLogger(event.logger(package, path))`, the package and the scope names joined by dots (`rapid.solve.factor`), at `event.level.python()`: 40, 30, 20, 10 and 5 from ERROR to TRACE. The time, the label and the call site go along as fields of the log record, and the threshold of the context follows the effective level of the package's logger, so that Python's own configuration of `logging` sets what the solver records and shows.
 
 With the feature `log`, `rsprobe::Logger` turns records of the `log` facade into events at the current node, and the sink `rsprobe::LogSink` passes events on to `log`.
 

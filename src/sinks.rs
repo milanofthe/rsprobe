@@ -4,6 +4,7 @@ use crate::context::Shared;
 use crate::site::lock;
 use crate::units::time;
 use crate::{Event, Kind, Level};
+use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -65,8 +66,12 @@ struct Stamped<'a, P>(&'a Event, &'a P);
 
 impl<P: Display> Display for Stamped<'_, P> {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        let (t, level) = (time(self.0.time as f64), self.0.level.name());
-        write!(f, "{t:>TIME_WIDTH$}  {level:<5} {}", Line(self.0, self.1))
+        let (t, level) = (time(self.0.at as f64), self.0.level.name());
+        write!(f, "{t:>TIME_WIDTH$}  {level:<5} ")?;
+        if let Some(label) = &self.0.label {
+            write!(f, "{label}  ")?;
+        }
+        write!(f, "{}", Line(self.0, self.1))
     }
 }
 
@@ -78,9 +83,21 @@ impl Event {
     }
 
     /// The line [`Stderr`] writes for the event at `path`, for a host that
-    /// drains a [`Buffer`]: `  13.9 us  warn  a/b  text`.
+    /// drains a [`Buffer`]: `  13.9 us  warn  30 GHz  a/b  text`, the time
+    /// of the clock ([`at`](Event::at)) and the label of the context where
+    /// it has one.
     pub fn line<'a, P: Display>(&'a self, path: &'a P) -> impl Display + 'a {
         Stamped(self, path)
+    }
+
+    /// The name of the Python logger a binding passes the event at `path` to:
+    /// `package` and the scope names of the path, joined by dots
+    /// (`rapid.solve.factor`), `package` alone at the root.
+    pub fn logger(&self, package: &str, path: &str) -> String {
+        match path.is_empty() {
+            true => package.to_string(),
+            false => format!("{package}.{}", path.replace('/', ".")),
+        }
     }
 }
 
@@ -118,6 +135,47 @@ impl Sink for Stderr {
         self.progress_line_open.store(progress_line_open, Relaxed);
         let end = if progress_line_open { "" } else { "\n" };
         let _ = write!(w, "{clear}{on}{}{off}{end}", e.line(path));
+    }
+}
+
+/// Counts the events of a context per level and call site, every repeat of a
+/// warning included: a test holds a package to the bounds of the levels
+/// ([`Level`]) with it, and a failing bound names the sites that wrote most.
+#[derive(Clone, Default)]
+pub struct Tally(Arc<Mutex<Counts>>);
+
+type Counts = BTreeMap<(Level, &'static str, u32), u64>;
+
+impl Tally {
+    /// The events at `level`.
+    pub fn at(&self, level: Level) -> u64 {
+        let counts = lock(&self.0);
+        counts
+            .iter()
+            .filter(|(k, _)| k.0 == level)
+            .map(|(_, n)| n)
+            .sum()
+    }
+
+    /// The call sites at `level`, file and line, with their events, most
+    /// first.
+    pub fn sites(&self, level: Level) -> Vec<(&'static str, u32, u64)> {
+        let counts = lock(&self.0);
+        let mut sites: Vec<_> = (counts.iter().filter(|(k, _)| k.0 == level))
+            .map(|(k, &n)| (k.1, k.2, n))
+            .collect();
+        sites.sort_by_key(|site| std::cmp::Reverse(site.2));
+        sites
+    }
+}
+
+impl Sink for Tally {
+    fn event(&self, e: &Event, _: &Path) {
+        *lock(&self.0).entry((e.level, e.file, e.line)).or_default() += 1;
+    }
+
+    fn every(&self) -> bool {
+        true
     }
 }
 

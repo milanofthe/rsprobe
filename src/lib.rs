@@ -114,7 +114,7 @@ pub use context::{Builder, Context};
 pub use events::{Event, Kind};
 pub use guard::{current, Guard, Handle};
 pub use record::{Calibration, Node, Param, Record, ThreadNodes};
-pub use sinks::{Buffer, Path, Sink, Stderr};
+pub use sinks::{Buffer, Path, Sink, Stderr, Tally};
 pub use site::{Level, Site};
 
 const SCHEMA: u32 = 3;

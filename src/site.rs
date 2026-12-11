@@ -4,8 +4,23 @@ use crate::context::Shared;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-/// Importance of a call site. A site is active when its level is at most the
-/// threshold of the current context. `FromStr` reads a [`name`](Level::name)
+/// Importance of a call site, stated by how often the site writes. A site is
+/// active when its level is at most the threshold of the current context.
+///
+/// - ERROR and WARN: a failure, or a result that may be wrong. A sink for a
+///   reader shows a repeated one at its 1st, 10th, 100th, ... occurrence.
+/// - INFO, the default: what a user follows, a few lines per solve whatever
+///   the size of the problem (its size, one line per result, the progress
+///   and the end of a long run).
+/// - DEBUG: one summary per phase of a solve, a few lines per phase whatever
+///   the size of the problem.
+/// - TRACE: everything per call, without a bound (inner solves, blocks,
+///   iterations).
+///
+/// A scope follows the rule of a message: one entered once per phase is at
+/// DEBUG, one entered per block or per iteration at TRACE. [`Tally`](crate::Tally)
+/// counts the lines of a run per level, for a test that holds a package to
+/// its bounds. `FromStr` reads a [`name`](Level::name)
 /// in any case and with surrounding whitespace, as a host reads it from an
 /// environment variable, a project file or its own API.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -19,11 +34,12 @@ impl Level {
     pub const ERROR: Level = Level(1);
     /// Warnings.
     pub const WARN: Level = Level(2);
-    /// Phases of a run; the default level of a site and threshold of a context.
+    /// What a user follows, a few lines per solve; the default level of a
+    /// site and threshold of a context.
     pub const INFO: Level = Level(3);
-    /// Finer scopes, per section.
+    /// One summary per phase of a solve.
     pub const DEBUG: Level = Level(4);
-    /// Finest scopes, per iteration.
+    /// Everything per call: inner solves, blocks, iterations.
     pub const TRACE: Level = Level(5);
 
     /// The levels from OFF to TRACE.
@@ -39,6 +55,13 @@ impl Level {
     /// Lower-case name, as written in the record.
     pub fn name(self) -> &'static str {
         ["off", "error", "warn", "info", "debug", "trace"][self.0 as usize]
+    }
+
+    /// The level of Python's `logging` that the level is passed on at: 40,
+    /// 30, 20, 10 and 5 from ERROR to TRACE, and 60, above `CRITICAL`, for
+    /// OFF, so that a threshold of OFF lets nothing through.
+    pub fn python(self) -> u8 {
+        [60, 40, 30, 20, 10, 5][self.0 as usize]
     }
 }
 

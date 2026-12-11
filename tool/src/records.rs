@@ -443,6 +443,8 @@ pub fn read(file: &str, text: &str) -> Result<Run> {
                 file,
                 line,
                 time,
+                at: time,
+                label: None,
                 kind,
             },
             int(w, "count")?,

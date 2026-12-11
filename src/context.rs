@@ -47,6 +47,7 @@ pub(crate) struct Shared {
     pub(crate) closed: AtomicBool,
     pub(crate) cfg: Builder,
     pub(crate) start: u64,
+    pub(crate) label: Mutex<Option<Arc<str>>>,
     pub(crate) tree: Mutex<Tree>,
     pub(crate) warnings: Mutex<Warnings>,
     pub(crate) progress: Mutex<Vec<Paced>>,
@@ -194,6 +195,7 @@ impl Builder {
             closed: AtomicBool::new(false),
             stream: self.stream.then(Mutex::default),
             start: (self.clock)(),
+            label: Mutex::new(None),
             cfg: self,
             tree: Mutex::new(Tree {
                 parent_site: vec![(NONE, NONE)],
@@ -253,6 +255,13 @@ impl Context {
     /// entered meanwhile add their time to `wall`.
     pub fn enter(&self) -> Guard {
         Guard::enter(self.shared.clone(), 0, false)
+    }
+
+    /// Sets the label its events carry from now on, a frequency or the name
+    /// of a case, so that the lines of contexts that run side by side read
+    /// apart: [`Stderr`](crate::Stderr) writes it before the path.
+    pub fn label(&self, text: &str) {
+        *lock(&self.shared.label) = Some(text.into());
     }
 
     /// Sets a parameter of the run (a number or a string), replacing one of

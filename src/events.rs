@@ -60,6 +60,12 @@ pub struct Event {
     pub line: u32,
     /// Time since the context was built, in ns of its clock.
     pub time: u64,
+    /// Time of the clock of the context, in ns since its origin: for the
+    /// default clock [`now`](crate::now), the time since the process first
+    /// read it, the same for every context of the process.
+    pub at: u64,
+    /// The label of the context ([`Context::label`](crate::Context::label)).
+    pub label: Option<Arc<str>>,
     /// Message or progress.
     pub kind: Kind,
 }
@@ -117,6 +123,8 @@ pub(crate) fn emit(
             file,
             line,
             time: begin - shared.start,
+            at: begin,
+            label: lock(&shared.label).clone(),
             kind: kind(),
         };
         if let Some(s) = &shared.stream {
