@@ -57,6 +57,11 @@
 //! handle entered where its context is current already (the thread that
 //! issued the work runs it itself) moves the node only: no span, no task.
 //!
+//! The timing of a task has the level INFO. In a context whose threshold is
+//! WARN or ERROR a handle guard on a worker makes the node current as above,
+//! so the task's scopes, measures and events record under it, but reads no
+//! clock and adds no `pool`, no `tasks` and no span.
+//!
 //! # Memory
 //!
 //! With the feature `alloc` every guard reads this thread's [`Alloc`] counters
@@ -124,6 +129,8 @@ const CALIBRATION_SCOPES: u32 = 4096;
 const WARNINGS_KEPT: usize = 100;
 
 const PROGRESS_NS: u64 = 1_000_000_000;
+
+const TASK_LEVEL: Level = Level::INFO;
 
 /// The static call site of one macro expansion, as `&'static Site`.
 #[doc(hidden)]

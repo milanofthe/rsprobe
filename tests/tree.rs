@@ -1,7 +1,7 @@
 //! Tree structure, threads and handles, the threshold and the record.
 #![cfg(feature = "on")]
 
-use rsprobe::{add, current, scope, time, Context, Param};
+use rsprobe::{add, current, scope, time, warn, Buffer, Context, Level, Param, Record};
 
 fn leaf() {
     let _s = scope!("leaf");
@@ -220,4 +220,51 @@ fn a_handle_entered_where_its_context_is_current_only_moves_the_node() {
     assert_eq!(r.nodes[t as usize].get("busy"), 0);
     assert_eq!(r.nodes[a as usize].get("tasks"), 0);
     assert_eq!(r.nodes[a as usize].get("pool"), 0);
+}
+
+fn a_task_on_a_worker(threshold: Level) -> (Record, Vec<String>) {
+    let buffer = Buffer::default();
+    let ctx = Context::builder()
+        .threshold(threshold)
+        .sink(buffer.clone())
+        .build();
+    {
+        let _on = ctx.enter();
+        let _s = scope!(WARN, "section");
+        let h = current();
+        std::thread::spawn(move || {
+            let _task = h.enter();
+            let _w = scope!(WARN, "work");
+            add!(WARN, "items", 3);
+            warn!("small pivot");
+        })
+        .join()
+        .unwrap();
+    }
+    let mut paths = Vec::new();
+    buffer.drain(|_, path| paths.push(path.to_string()));
+    (ctx.record(), paths)
+}
+
+#[test]
+fn a_task_in_a_context_at_warn_records_its_scopes_and_not_its_timing() {
+    let (info, info_paths) = a_task_on_a_worker(Level::INFO);
+    let (warn, warn_paths) = a_task_on_a_worker(Level::WARN);
+    for r in [&info, &warn] {
+        let at = |p: &[&str], m: &str| r.nodes[r.find(p).unwrap() as usize].get(m);
+        assert_eq!(r.nodes.len(), 3);
+        assert_eq!(at(&["section"], "calls"), 1);
+        assert_eq!(at(&["section", "work"], "calls"), 1);
+        assert_eq!(at(&["section", "work"], "worker_calls"), 1);
+        assert_eq!(at(&["section", "work"], "items"), 3);
+        assert_eq!(r.warnings.len(), 1);
+    }
+    assert_eq!(warn_paths, ["section/work"]);
+    assert_eq!(warn_paths, info_paths);
+    let section = info.find(&["section"]).unwrap() as usize;
+    assert_eq!(info.nodes[section].get("tasks"), 1);
+    let json = warn.to_string();
+    for m in ["pool", "tasks"] {
+        assert!(!json.contains(&format!("\"{m}\"")), "{m} in {json}");
+    }
 }

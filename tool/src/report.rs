@@ -4,9 +4,9 @@
 use crate::constants::OVERHEAD_MARK;
 use crate::fmt::{apart, name, num};
 use crate::overhead;
-use crate::overhead::{corrected, cost_share, mixed};
+use crate::overhead::{corrected, cost_share, entered, mixed};
 use crate::records::{
-    median_nodes, preorder, total, union, Map, Nodes, Path, Run, Set, Spread, Values,
+    children, median_nodes, preorder, total, union, Map, Nodes, Path, Run, Set, Spread, Values,
 };
 use crate::stats::{median, sum};
 use crate::Result;
@@ -140,11 +140,12 @@ pub fn rows(runs: &[Run], asked: &[(String, String)], summed: bool) -> (Vec<Row>
     };
     let noisy = union(runs, |r| r.kind("noisy"));
     let max = union(runs, |r| r.kind("max"));
+    let entered = entered(&nodes, &children(&nodes));
     let mut out = Vec::new();
     for p in preorder(&nodes.keys) {
         let v = nodes.get(&p).cloned().unwrap_or_default();
-        let own_time_outside_any_pool =
-            v.get("calls") != 0.0 && v.get("self") > 0.0 && v.get("tasks") == 0.0;
+        let tasks = nodes.index(&p).is_some_and(|i| entered[i]);
+        let own_time_outside_any_pool = v.get("calls") != 0.0 && v.get("self") > 0.0 && !tasks;
         let mut row = Values(BUILTIN.iter().map(|&m| (m, v.get(m))).collect());
         row.0.extend(v.0.iter().filter(|m| !BUILTIN.contains(&m.0)));
         let v = &v;
@@ -307,8 +308,13 @@ pub fn text(runs: &[Run], asked: &[(String, String)], summed: bool) -> String {
             time(outer)
         ),
         format!(
-            "run: wall {}, thread time {}, scope cost {}",
+            "run: wall {}, thread time {}{}, scope cost {}",
             time(run.get("wall")),
+            if run.get("untimed") > 0.0 {
+                "at least "
+            } else {
+                ""
+            },
             time(run.get("thread")),
             share(cost)
         ),
@@ -362,7 +368,7 @@ pub fn text(runs: &[Run], asked: &[(String, String)], summed: bool) -> String {
     }
     out.extend([
         String::new(),
-        "wall, busy: time of the node's scope instances on threads entered through the context and through a handle; pool: time of the tasks (handle guards) entered at the node; thread time: wall of the run + pool of all nodes.".into(),
+        "wall, busy: time of the node's scope instances on threads entered through the context and through a handle; pool: time of the tasks (handle guards) entered at the node; thread time: wall of the run + pool of all nodes; in a record without tasks (a context at WARN or ERROR) busy of the outermost scopes in the tasks instead of pool, which leaves out the time of a task outside them.".into(),
         "Scope cost subtracted, full = inner + outer: wall - (calls - worker_calls) inner - (calling-thread instances below) full; busy - worker_calls inner - (worker instances below, down to nodes with tasks) full; pool - (those instances below a node with tasks) full.".into(),
         "time = wall + busy; self = time - wall of the children - busy of the children of a node without tasks; share: time over the thread time.".into(),
         format!("!: estimated scope cost above {} of the node's recorded wall + busy. ?: tasks and worker instances of its own, the worker instances below taken as run in its tasks.", share(OVERHEAD_MARK)),

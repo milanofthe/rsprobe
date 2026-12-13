@@ -13,6 +13,22 @@ pub fn mixed(v: &Values) -> bool {
     v.get("worker_calls") > 0.0 && v.get("tasks") > 0.0
 }
 
+/// Per node whether tasks were entered at it: it has tasks, or, in a record
+/// without any (a context at WARN or ERROR, whose handle guards record no
+/// task), it has no worker instances of its own and a child has some.
+pub fn entered(nodes: &Nodes, kids: &[Vec<usize>]) -> Vec<bool> {
+    let v = |i: usize, m: &str| nodes.vals[i].get(m);
+    let timed = nodes.vals.iter().any(|x| x.get("tasks") > 0.0);
+    let issued = |i: usize| {
+        v(i, "worker_calls") == 0.0 && kids[i].iter().any(|&k| v(k, "worker_calls") > 0.0)
+    };
+    let at = |i: usize| match timed {
+        true => v(i, "tasks") > 0.0,
+        false => issued(i),
+    };
+    (0..nodes.vals.len()).map(at).collect()
+}
+
 /// One record's nodes with the scope cost subtracted, and its run totals.
 ///
 /// With `inner` and `full = inner + outer` the record's calibration
@@ -32,7 +48,8 @@ pub fn mixed(v: &Values) -> bool {
 /// below a node with tasks ran under one of its handle guards, whose spans
 /// are that node's pool. A node with tasks and worker instances of its own
 /// ([`mixed`]) has the worker instances below it taken as run in its tasks.
-/// A recorded zero stays zero (no interval to correct).
+/// A recorded zero stays zero (no interval to correct). In a record without
+/// tasks the nodes of [`entered`] take their place.
 ///
 /// `time` = wall' + busy', the thread time in the node's own instances;
 /// `self` = time minus wall' of the children where the node has wall time
@@ -41,8 +58,11 @@ pub fn mixed(v: &Values) -> bool {
 ///
 /// Returns the nodes with these values and the run's totals: `wall`, the
 /// root's wall' (summed over the top-level scopes when the record was taken
-/// with the root still open), `pool`, pool' summed over the nodes, `thread`,
-/// their sum, `raw`, the recorded thread time, and `cost`, calls times
+/// with the root still open), `pool`, pool' summed over the nodes,
+/// `untimed`, in a record without tasks the busy' of the children with
+/// worker instances of the nodes of [`entered`] (the outermost scopes of the
+/// tasks, which leave out the time of a task outside them), `thread`, the sum
+/// of the three, `raw`, the recorded thread time, and `cost`, calls times
 /// `full` summed over all nodes. All of it is additive over records.
 pub fn corrected(run: &Run) -> Corrected {
     let nodes = &run.nodes;
@@ -66,7 +86,8 @@ pub fn corrected(run: &Run) -> Corrected {
         };
         sum(kids[i].iter().map(|&k| f(k) + deeper(k)))
     }
-    let tasks = |i: usize| v(i, "tasks") > 0.0;
+    let entered = entered(nodes, &kids);
+    let tasks = |i: usize| entered[i];
     let fix = |x: f64, d: f64| if x == 0.0 { 0.0 } else { x - d };
     let mut out = nodes.clone();
     for (i, o) in out.vals.iter_mut().enumerate() {
@@ -93,22 +114,33 @@ pub fn corrected(run: &Run) -> Corrected {
     for (o, own) in out.vals.iter_mut().zip(self_time) {
         o.set("self", own);
     }
+    let untimed_tasks: Vec<usize> = (0..nodes.vals.len())
+        .filter(|&i| tasks(i) && v(i, "tasks") == 0.0)
+        .flat_map(|i| kids[i].iter().copied())
+        .filter(|&k| v(k, "worker_calls") > 0.0)
+        .collect();
     let totals = |t: &Nodes| {
         let top = t.iter().filter(|(p, _)| p.len() == 1);
         let wall = match nodes.get(&Path::new()).map_or(0.0, |v| v.get("wall")) {
             0.0 => sum(top.map(|(_, v)| v.get("wall"))),
             _ => t.get(&Path::new()).map_or(0.0, |v| v.get("wall")),
         };
-        (wall, sum(t.vals.iter().map(|v| v.get("pool"))))
+        let pool = sum(t.vals.iter().map(|v| v.get("pool")));
+        (
+            wall,
+            pool,
+            sum(untimed_tasks.iter().map(|&k| t.vals[k].get("busy"))),
+        )
     };
-    let (wall, pool) = totals(&out);
-    let (rw, rp) = totals(nodes);
+    let (wall, pool, untimed) = totals(&out);
+    let (rw, rp, ru) = totals(nodes);
     let cost = sum(nodes.vals.iter().map(|v| v.get("calls"))) * full;
     let run = Values(vec![
         ("wall", wall),
         ("pool", pool),
-        ("thread", wall + pool),
-        ("raw", rw + rp),
+        ("untimed", untimed),
+        ("thread", wall + pool + untimed),
+        ("raw", rw + rp + ru),
         ("cost", cost),
     ]);
     (out, run)

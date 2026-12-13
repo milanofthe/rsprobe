@@ -167,6 +167,10 @@ impl Builder {
         self
     }
 
+    pub(crate) fn times_tasks(&self) -> bool {
+        crate::TASK_LEVEL <= self.threshold
+    }
+
     /// The level up to which sites in module `prefix` and its submodules are
     /// active (`a::b` covers `a::b` and `a::b::c`, not `a::bc`). Of several
     /// filters covering a module the longest prefix applies.
