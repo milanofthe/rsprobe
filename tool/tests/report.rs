@@ -147,6 +147,45 @@ fn ratios_per_unit_and_share() {
 }
 
 #[test]
+fn a_record_without_tasks() {
+    let untimed: common::Tree = &[
+        (&[], &[("wall", 10000)]),
+        (&["par"], &[("calls", 1), ("wall", 1000), ("items", 50)]),
+        (
+            &["par", "task"],
+            &[
+                ("calls", 4),
+                ("worker_calls", 4),
+                ("busy", 3500),
+                ("nnz", 700),
+            ],
+        ),
+        (
+            &["par", "task", "inner"],
+            &[("calls", 4), ("worker_calls", 4), ("busy", 2000)],
+        ),
+    ];
+    let runs = [calibrated(vec![]).run("w.json", untimed)];
+    let (rows, run) = report::rows(&runs, &[], true);
+    let task = 3500.0 - 4.0 * INNER - 4.0 * FULL;
+    let run_wall = 10000.0 - FULL;
+    assert_eq!(
+        [run.get("pool"), run.get("untimed"), run.get("thread")],
+        [0.0, task, run_wall + task],
+        "the outermost scopes of the tasks stand for their time"
+    );
+    near(row(&rows, &["par", "task"]).share, task / (run_wall + task));
+    assert!(
+        ratios(row(&rows, &["par"])).is_empty(),
+        "the tasks entered at the node are not in its wall time"
+    );
+    let text = report::text(&runs, &[], false);
+    assert!(line(&text, "run:").contains("thread time at least "));
+    let timed = report::text(&nodes(), &[], false);
+    assert!(!line(&timed, "run:").contains("at least"));
+}
+
+#[test]
 fn records_are_summed() {
     let runs: Vec<Run> = (0..3).flat_map(|_| nodes()).collect();
     let (rows, run) = report::rows(&runs, &[], true);

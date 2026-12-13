@@ -17,8 +17,9 @@ use std::sync::Arc;
 /// context its span to `wall` of the root. On a thread entered through a
 /// handle a scope adds to `worker_calls` (part of `calls` in the record) and
 /// `busy`, the handle's guard one task and its span to `tasks` and `pool` of
-/// the handle's node. The time this thread spent emitting events meanwhile is
-/// not part of the span added; it is the measure `emit` of the event's node.
+/// the handle's node where the context's threshold is at INFO or finer. The
+/// time this thread spent emitting events meanwhile is not part of the span
+/// added; it is the measure `emit` of the event's node.
 #[must_use]
 pub struct Guard {
     prev_ctx: u64,
@@ -35,6 +36,7 @@ pub struct Guard {
 enum Kind {
     Scope,
     Enter,
+    Untimed,
     Switch,
 }
 
@@ -51,7 +53,7 @@ impl Guard {
     };
 
     pub(crate) fn enter(shared: Arc<Shared>, node: u32, via_handle: bool) -> Guard {
-        let (mut g, released) = uncounted(|| {
+        let (g, released) = uncounted(|| {
             THREAD.with(|t| {
                 let t = &mut *t.borrow_mut();
                 let i = t.entry(&shared, via_handle);
@@ -63,8 +65,14 @@ impl Guard {
             })
         });
         drop(released);
-        g.alloc_at_start = open();
-        g
+        g.counting()
+    }
+
+    fn counting(mut self) -> Guard {
+        if self.kind != Kind::Untimed {
+            self.alloc_at_start = open();
+        }
+        self
     }
 }
 
@@ -80,13 +88,17 @@ impl Thread {
             node,
             via_handle,
         };
-        let start = (e.clock)();
+        let (kind, start) = match !via_handle || e.times_tasks {
+            true => (Kind::Enter, (e.clock)()),
+            false => (Kind::Untimed, 0),
+        };
         Guard {
             prev_ctx,
             cur: self.cur,
             prev,
             start,
             emitting_ns_at_start: e.emitting_ns,
+            kind,
             ..Guard::IDLE
         }
     }
@@ -126,15 +138,17 @@ impl Drop for Guard {
         if self.cur.entry == NONE {
             return;
         }
-        let mem = match self.kind {
-            Kind::Switch => [0; COUNTERS],
-            _ => close(&self.alloc_at_start),
+        let timed = matches!(self.kind, Kind::Scope | Kind::Enter);
+        let mem = match timed {
+            true => close(&self.alloc_at_start),
+            false => [0; COUNTERS],
         };
         let released = THREAD.with(|t| {
             let Thread { cur, entries } = &mut *t.borrow_mut();
             let e = &mut entries[self.cur.entry as usize];
+            let opened_the_entry = matches!(self.kind, Kind::Enter | Kind::Untimed);
             let outlived_its_context =
-                self.kind != Kind::Enter && (cur.entry != self.cur.entry || e.id != self.prev_ctx);
+                !opened_the_entry && (cur.entry != self.cur.entry || e.id != self.prev_ctx);
             if outlived_its_context {
                 return None;
             }
@@ -142,24 +156,26 @@ impl Drop for Guard {
                 *cur = self.prev;
                 return None;
             }
-            let span_ns = (e.clock)().saturating_sub(self.start);
-            let emitting_ns = e.emitting_ns - self.emitting_ns_at_start;
-            let span_without_emitting_ns = span_ns.saturating_sub(emitting_ns);
-            let b = e.base(self.cur.node);
-            let scope = self.kind == Kind::Scope;
-            let (count, time) = match (scope, self.cur.via_handle) {
-                (_, false) => (CALLS, WALL),
-                (true, true) => (WORKER_CALLS, BUSY),
-                (false, true) => (TASKS, POOL),
-            };
-            bump(&b[count], (scope || self.cur.via_handle) as u64);
-            bump(&b[time], span_without_emitting_ns);
-            for (k, &m) in mem.iter().enumerate() {
-                let op = if BYTES + k == PEAK { raise } else { bump };
-                op(&b[BYTES + k], m);
-            }
-            if e.stream {
-                span(e, self.cur.node, self.start, span_ns);
+            if timed {
+                let span_ns = (e.clock)().saturating_sub(self.start);
+                let emitting_ns = e.emitting_ns - self.emitting_ns_at_start;
+                let span_without_emitting_ns = span_ns.saturating_sub(emitting_ns);
+                let b = e.base(self.cur.node);
+                let scope = self.kind == Kind::Scope;
+                let (count, time) = match (scope, self.cur.via_handle) {
+                    (_, false) => (CALLS, WALL),
+                    (true, true) => (WORKER_CALLS, BUSY),
+                    (false, true) => (TASKS, POOL),
+                };
+                bump(&b[count], (scope || self.cur.via_handle) as u64);
+                bump(&b[time], span_without_emitting_ns);
+                for (k, &m) in mem.iter().enumerate() {
+                    let op = if BYTES + k == PEAK { raise } else { bump };
+                    op(&b[BYTES + k], m);
+                }
+                if e.stream {
+                    span(e, self.cur.node, self.start, span_ns);
+                }
             }
             *cur = self.prev;
             if self.kind == Kind::Scope {
@@ -215,7 +231,10 @@ impl Handle {
     /// entered meanwhile hang under it. On a thread where the handle's
     /// context is not current (a pool's worker) their calls and time are
     /// `worker_calls` and `busy` of their nodes, and the guard adds one task
-    /// and its span to `tasks` and `pool` of this node. Where it is current
+    /// and its span to `tasks` and `pool` of this node where the context's
+    /// threshold is at INFO or finer; at WARN or ERROR the guard reads no
+    /// clock and adds nothing, and the task's scopes, measures and events
+    /// record under this node as above. Where it is current
     /// already (the thread that issued the work runs it itself) only the node
     /// changes: the time stays in the measure this thread records and the
     /// guard adds no span and no task, as an open guard of this thread covers
@@ -257,9 +276,7 @@ impl Handle {
             let i = entries.iter().position(|e| e.id == self.ctx).ok_or(None)?;
             let e = &mut entries[i];
             if e.live.as_ref().is_some_and(|s| !s.closed.load(Relaxed)) {
-                let mut g = uncounted(|| t.open(i, self.node, true));
-                g.alloc_at_start = open();
-                return Ok(g);
+                return Ok(uncounted(|| t.open(i, self.node, true)).counting());
             }
             Err(e
                 .live

@@ -3,14 +3,16 @@
 //! time through a lock.
 #![cfg(feature = "on")]
 
-use rsprobe::{current, scope, Context};
+use rsprobe::{current, scope, Context, Level};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::Mutex;
 
 static TIME: AtomicU64 = AtomicU64::new(0);
+static READS: AtomicU64 = AtomicU64::new(0);
 static SERIAL: Mutex<()> = Mutex::new(());
 
 fn clock() -> u64 {
+    READS.fetch_add(1, SeqCst);
     TIME.load(SeqCst)
 }
 
@@ -123,4 +125,49 @@ fn a_scope_on_both_kinds_of_thread() {
         [1, 1]
     );
     assert_eq!([of(true).get("busy"), of(false).get("wall")], [30, 30]);
+}
+
+#[test]
+fn a_handle_guard_in_a_context_at_warn_reads_no_clock() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let ctx = Context::builder()
+        .threshold(Level::WARN)
+        .clock(clock)
+        .build();
+    at(100);
+    let on = ctx.enter();
+    at(200);
+    let par = scope!(WARN, "par");
+    let h = current();
+    let guard_reads = std::thread::spawn(move || {
+        at(300);
+        let before = READS.load(SeqCst);
+        let g = h.enter();
+        let at_entry = READS.load(SeqCst) - before;
+        at(400);
+        let w = scope!(WARN, "work");
+        at(450);
+        drop(w);
+        at(500);
+        let before = READS.load(SeqCst);
+        drop(g);
+        [at_entry, READS.load(SeqCst) - before]
+    })
+    .join()
+    .unwrap();
+    at(600);
+    drop(par);
+    at(1000);
+    drop(on);
+
+    assert_eq!(guard_reads, [0, 0]);
+    let r = ctx.record();
+    let node = |p: &[&str]| &r.nodes[r.find(p).unwrap() as usize];
+    assert_eq!(r.nodes[0].get("wall"), 900);
+    assert_eq!(node(&["par"]).get("wall"), 400);
+    let work = node(&["par", "work"]);
+    assert_eq!([work.get("busy"), work.get("worker_calls")], [50, 1]);
+    for n in &r.nodes {
+        assert!(!n.values.iter().any(|v| v.0 == "pool" || v.0 == "tasks"));
+    }
 }
