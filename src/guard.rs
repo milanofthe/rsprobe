@@ -138,49 +138,27 @@ impl Drop for Guard {
         if self.cur.entry == NONE {
             return;
         }
-        let timed = matches!(self.kind, Kind::Scope | Kind::Enter);
-        let mem = match timed {
-            true => close(&self.alloc_at_start),
-            false => [0; COUNTERS],
+        let mem = match self.kind {
+            Kind::Switch | Kind::Untimed => [0; COUNTERS],
+            _ => close(&self.alloc_at_start),
         };
         let released = THREAD.with(|t| {
             let Thread { cur, entries } = &mut *t.borrow_mut();
             let e = &mut entries[self.cur.entry as usize];
-            let opened_the_entry = matches!(self.kind, Kind::Enter | Kind::Untimed);
-            let outlived_its_context =
-                !opened_the_entry && (cur.entry != self.cur.entry || e.id != self.prev_ctx);
-            if outlived_its_context {
-                return None;
-            }
-            if self.kind == Kind::Switch {
+            if !matches!(self.kind, Kind::Enter | Kind::Untimed) {
+                if cur.entry != self.cur.entry || e.id != self.prev_ctx {
+                    return None;
+                }
+                if self.kind == Kind::Scope {
+                    self.add(e, mem);
+                }
                 *cur = self.prev;
                 return None;
             }
-            if timed {
-                let span_ns = (e.clock)().saturating_sub(self.start);
-                let emitting_ns = e.emitting_ns - self.emitting_ns_at_start;
-                let span_without_emitting_ns = span_ns.saturating_sub(emitting_ns);
-                let b = e.base(self.cur.node);
-                let scope = self.kind == Kind::Scope;
-                let (count, time) = match (scope, self.cur.via_handle) {
-                    (_, false) => (CALLS, WALL),
-                    (true, true) => (WORKER_CALLS, BUSY),
-                    (false, true) => (TASKS, POOL),
-                };
-                bump(&b[count], (scope || self.cur.via_handle) as u64);
-                bump(&b[time], span_without_emitting_ns);
-                for (k, &m) in mem.iter().enumerate() {
-                    let op = if BYTES + k == PEAK { raise } else { bump };
-                    op(&b[BYTES + k], m);
-                }
-                if e.stream {
-                    span(e, self.cur.node, self.start, span_ns);
-                }
+            if self.kind == Kind::Enter {
+                self.add(e, mem);
             }
             *cur = self.prev;
-            if self.kind == Kind::Scope {
-                return None;
-            }
             e.depth -= 1;
             if e.depth == 0 {
                 e.flush();
@@ -195,6 +173,31 @@ impl Drop for Guard {
             released
         });
         drop(released);
+    }
+}
+
+impl Guard {
+    #[inline(always)]
+    fn add(&self, e: &mut Entry, mem: [u64; COUNTERS]) {
+        let span_ns = (e.clock)().saturating_sub(self.start);
+        let emitting_ns = e.emitting_ns - self.emitting_ns_at_start;
+        let span_without_emitting_ns = span_ns.saturating_sub(emitting_ns);
+        let b = e.base(self.cur.node);
+        let scope = self.kind == Kind::Scope;
+        let (count, time) = match (scope, self.cur.via_handle) {
+            (_, false) => (CALLS, WALL),
+            (true, true) => (WORKER_CALLS, BUSY),
+            (false, true) => (TASKS, POOL),
+        };
+        bump(&b[count], (scope || self.cur.via_handle) as u64);
+        bump(&b[time], span_without_emitting_ns);
+        for (k, &m) in mem.iter().enumerate() {
+            let op = if BYTES + k == PEAK { raise } else { bump };
+            op(&b[BYTES + k], m);
+        }
+        if e.stream {
+            span(e, self.cur.node, self.start, span_ns);
+        }
     }
 }
 
