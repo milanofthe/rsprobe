@@ -4,10 +4,12 @@ use crate::alloc::uncounted;
 use crate::context::Shared;
 use crate::sinks::Path;
 use crate::site::lock;
-use crate::thread::{with_current, NONE};
+use crate::thread::with_current;
 use crate::{Level, Sink, Site};
+use std::cell::RefCell;
 use std::fmt::{self, Display, Formatter};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, Weak};
 
 /// What an event carries. Its `Display` is the text of a message, and for
 /// progress `done/total` (`done` alone where the total is not known) followed
@@ -155,42 +157,117 @@ pub(crate) fn emit(
     })
 }
 
-pub(crate) struct Paced {
-    file_line_thread: (&'static str, u32, u32),
+#[derive(Default)]
+struct Run {
     running: bool,
     since_ns: u64,
     any_passed: bool,
     last_done: u64,
 }
 
-fn due(shared: &Shared, file_line_thread: (&'static str, u32, u32), done: u64, total: u64) -> bool {
-    let mut sites = lock(&shared.progress);
-    let now = (shared.cfg.clock)() - shared.start;
-    let i = sites
-        .iter()
-        .position(|s| s.file_line_thread == file_line_thread)
-        .unwrap_or_else(|| {
-            sites.push(Paced {
-                file_line_thread,
-                running: false,
-                since_ns: 0,
-                any_passed: false,
-                last_done: 0,
+impl Run {
+    fn pass(&mut self, now_ns: u64, done: u64, total: u64, interval_ns: u64) -> bool {
+        let count_went_down = total == 0 && done < self.last_done;
+        if !self.running || count_went_down {
+            (self.running, self.since_ns, self.any_passed) = (true, now_ns, false);
+        }
+        let closing = total > 0 && done >= total;
+        let pass = now_ns - self.since_ns >= interval_ns || (closing && self.any_passed);
+        if pass {
+            (self.since_ns, self.any_passed) = (now_ns, true);
+        }
+        (self.last_done, self.running) = (done, !closing);
+        pass
+    }
+
+    fn not_closing_passes_from_ns(&self, interval_ns: u64) -> u64 {
+        match self.running {
+            true => self.since_ns.saturating_add(interval_ns),
+            false => 0,
+        }
+    }
+}
+
+pub(crate) struct RunOfAllThreads {
+    site: u32,
+    not_closing_passes_from_ns: AtomicU64,
+    run: Mutex<Run>,
+}
+
+impl RunOfAllThreads {
+    fn pass(&self, shared: &Shared, done: u64, total: u64) -> bool {
+        let clock = shared.cfg.clock;
+        let not_closing = done < total;
+        let from_ns = self.not_closing_passes_from_ns.load(Relaxed);
+        if not_closing && from_ns > 0 && clock() - shared.start < from_ns {
+            return false;
+        }
+        let mut run = lock(&self.run);
+        let now_ns_under_the_lock = clock() - shared.start;
+        let pass = run.pass(now_ns_under_the_lock, done, total, shared.cfg.progress);
+        let from_ns = run.not_closing_passes_from_ns(shared.cfg.progress);
+        self.not_closing_passes_from_ns.store(from_ns, Relaxed);
+        pass
+    }
+}
+
+struct PacingOnThisThread {
+    context: Weak<Shared>,
+    site: u32,
+    run_without_a_total: Run,
+    run_with_a_total: Arc<RunOfAllThreads>,
+}
+
+thread_local! {
+    static PACING: RefCell<Vec<PacingOnThisThread>> = const { RefCell::new(Vec::new()) };
+}
+
+fn due(shared: &Arc<Shared>, site: u32, done: u64, total: u64) -> bool {
+    PACING.with(|p| {
+        let p = &mut *p.borrow_mut();
+        let this = |q: &PacingOnThisThread| {
+            q.site == site && Weak::as_ptr(&q.context) == Arc::as_ptr(shared)
+        };
+        let i = match p.iter().position(this) {
+            Some(i) => i,
+            None => uncounted(|| first_on_this_thread(p, shared, site)),
+        };
+        let q = &mut p[i];
+        match total {
+            0 => {
+                let now_ns = (shared.cfg.clock)() - shared.start;
+                let interval_ns = shared.cfg.progress;
+                q.run_without_a_total.pass(now_ns, done, total, interval_ns)
+            }
+            _ => q.run_with_a_total.pass(shared, done, total),
+        }
+    })
+}
+
+#[cold]
+#[inline(never)]
+fn first_on_this_thread(p: &mut Vec<PacingOnThisThread>, shared: &Arc<Shared>, site: u32) -> usize {
+    p.retain(|q| q.context.strong_count() > 0);
+    let mut runs = lock(&shared.progress);
+    let run_with_a_total = match runs.iter().find(|r| r.site == site) {
+        Some(r) => r.clone(),
+        None => {
+            let r = Arc::new(RunOfAllThreads {
+                site,
+                not_closing_passes_from_ns: AtomicU64::new(0),
+                run: Mutex::default(),
             });
-            sites.len() - 1
-        });
-    let s = &mut sites[i];
-    let count_went_down = total == 0 && done < s.last_done;
-    if !s.running || count_went_down {
-        (s.running, s.since_ns, s.any_passed) = (true, now, false);
-    }
-    let closing = total > 0 && done >= total;
-    let pass = now - s.since_ns >= shared.cfg.progress || (closing && s.any_passed);
-    if pass {
-        (s.since_ns, s.any_passed) = (now, true);
-    }
-    (s.last_done, s.running) = (done, !closing);
-    pass
+            runs.push(r.clone());
+            r
+        }
+    };
+    p.push(PacingOnThisThread {
+        context: Arc::downgrade(shared),
+        site,
+        run_without_a_total: Run::default(),
+        run_with_a_total,
+    });
+    p.len() - 1
 }
 
 impl Site {
@@ -213,18 +290,21 @@ impl Site {
         units: impl FnOnce() -> (u64, u64),
         text: impl FnOnce() -> String,
     ) {
-        let here = self.active(|cur, e, _| (e.shared().clone(), cur.node, e.thread));
-        if let Some(here) = here {
-            let (done, total) = units();
-            let run_thread = if total > 0 { NONE } else { here.2 };
-            if due(&here.0, (self.file, self.line, run_thread), done, total) {
-                let site = (self.level, self.module, self.file, self.line);
-                emit(here, site, || Kind::Progress {
-                    done,
-                    total,
-                    text: text(),
-                })
-            }
+        if !self.is_active() {
+            return;
+        }
+        let (done, total) = units();
+        let here = self.active(|cur, e, id| {
+            let shared = e.shared();
+            due(shared, id, done, total).then(|| (shared.clone(), cur.node, e.thread))
+        });
+        if let Some(here) = here.flatten() {
+            let site = (self.level, self.module, self.file, self.line);
+            emit(here, site, || Kind::Progress {
+                done,
+                total,
+                text: text(),
+            })
         }
     }
 }

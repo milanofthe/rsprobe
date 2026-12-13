@@ -2,7 +2,7 @@
 
 use crate::alloc::uncounted;
 use crate::clock::{now, Clock};
-use crate::events::{Paced, Warnings};
+use crate::events::{RunOfAllThreads, Warnings};
 use crate::record::{Calibration, Node, Param, Record, ThreadNodes};
 use crate::site::{lock, registry, Registry};
 use crate::stream::Stream;
@@ -50,7 +50,7 @@ pub(crate) struct Shared {
     pub(crate) label: Mutex<Option<Arc<str>>>,
     pub(crate) tree: Mutex<Tree>,
     pub(crate) warnings: Mutex<Warnings>,
-    pub(crate) progress: Mutex<Vec<Paced>>,
+    pub(crate) progress: Mutex<Vec<Arc<RunOfAllThreads>>>,
     pub(crate) stream: Option<Mutex<Stream>>,
 }
 
