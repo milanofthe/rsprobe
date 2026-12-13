@@ -1,12 +1,25 @@
-//! compare on synthetic sets with a known shift and known noise. The
-//! bootstrap intervals are checked by their properties: reproducible, the
-//! ratio of the medians inside, verdicts on clear cases.
+//! compare on synthetic sets with a known shift and known noise: verdicts on
+//! clear cases, and by simulation with fixed seeds the contract of the
+//! interval, its rate of false alarms on sets from one distribution and its
+//! power against a stated shift, with bounds from the theory of the
+//! signed-rank interval.
+//!
+//! The simulated sets are n rounds of A and B as `ab` writes them: both runs
+//! of round k share a factor of the round, a drift of 100 percent over the
+//! rounds times a random walk of 5 percent per round, and each run has its
+//! own noise. The noise of the false alarms is a skewed part (exponential,
+//! 20 percent mean), an outlier (one run in ten 50 percent slower) and a
+//! lognormal part of 5 percent.
 
 mod common;
 
+use common::constants::{
+    SHIFT, SHIFT_NOISE, SHIFT_PAIRS, SHIFT_POWER, SIGNED_RANK, STANDARD_ERRORS,
+};
 use common::{Gauss, Hand};
 use rsprobe_tool::compare::{compare, text, Comparison};
-use rsprobe_tool::constants::GATE;
+use rsprobe_tool::constants::{GATE, MIN_EFFECT, MIN_ROUNDS};
+use rsprobe_tool::stats::signed_rank;
 use rsprobe_tool::Run;
 
 const ROUNDS: usize = 10;
@@ -58,7 +71,7 @@ fn gated(c: &Comparison) -> Vec<(String, &str)> {
 
 #[test]
 fn ten_percent_at_one_percent_noise_is_flagged() {
-    let c = compare(&set(0.0, 0.01, 1), &set(0.10, 0.01, 2), None, &GATE);
+    let c = compare(&set(0.0, 0.01, 1), &set(0.10, 0.01, 2), &GATE);
     assert_eq!(verdict(&c, "work", "wall"), "slower");
     assert!(gated(&c).contains(&("work".into(), "wall")));
     assert_eq!(verdict(&c, "rest", "wall"), "within noise");
@@ -68,7 +81,7 @@ fn ten_percent_at_one_percent_noise_is_flagged() {
 #[test]
 fn intervals_are_reproducible_and_hold_the_ratio_of_medians() {
     let (a, b) = (set(0.0, 0.05, 3), set(0.02, 0.05, 4));
-    let (c, d) = (compare(&a, &b, None, &GATE), compare(&a, &b, None, &GATE));
+    let (c, d) = (compare(&a, &b, &GATE), compare(&a, &b, &GATE));
     assert_eq!(text(&c), text(&d));
     for n in &c.noisy {
         let (r, lo, hi) = n.ratio.unwrap();
@@ -79,60 +92,34 @@ fn intervals_are_reproducible_and_hold_the_ratio_of_medians() {
 
 #[test]
 fn a_noisy_measure_of_the_program_is_compared_with_an_interval() {
-    let c = compare(&set(0.0, 0.01, 1), &set(0.10, 0.01, 2), None, &GATE);
+    let c = compare(&set(0.0, 0.01, 1), &set(0.10, 0.01, 2), &GATE);
     assert!(
         c.nondeterministic.is_empty(),
         "a measure that differs from round to round gets a verdict, not an exact difference"
     );
     assert_eq!(verdict(&c, "work", "wait"), "slower");
     assert!(!gated(&c).contains(&("work".into(), "wait")));
-    let c = compare(&set(0.0, 0.05, 3), &set(0.01, 0.05, 4), None, &GATE);
+    let c = compare(&set(0.0, 0.05, 3), &set(0.01, 0.05, 4), &GATE);
     assert_eq!(verdict(&c, "work", "wait"), "within noise");
 }
 
 #[test]
 fn ten_percent_faster_does_not_fail_the_gate() {
-    let c = compare(&set(0.0, 0.01, 1), &set(-0.10, 0.01, 2), None, &GATE);
+    let c = compare(&set(0.0, 0.01, 1), &set(-0.10, 0.01, 2), &GATE);
     assert_eq!(verdict(&c, "work", "wall"), "faster");
     assert!(c.gate.is_empty());
 }
 
 #[test]
 fn one_percent_at_five_percent_noise_is_not() {
-    let c = compare(&set(0.0, 0.05, 3), &set(0.01, 0.05, 4), None, &GATE);
+    let c = compare(&set(0.0, 0.05, 3), &set(0.01, 0.05, 4), &GATE);
     assert_eq!(verdict(&c, "work", "wall"), "within noise");
     assert!(c.gate.is_empty());
 }
 
 #[test]
-fn aa_band() {
-    let (a, aa) = (set(0.0, 0.01, 1), set(0.0, 0.01, 5));
-    let c = compare(&a, &set(0.10, 0.01, 2), Some(&aa), &GATE);
-    assert_eq!(verdict(&c, "work", "wall"), "slower");
-    assert!(text(&c).contains("A/A"));
-    let b5 = set(0.05, 0.01, 6);
-    assert_eq!(
-        verdict(&compare(&a, &b5, Some(&aa), &GATE), "work", "wall"),
-        "slower",
-        "a 5 percent shift lies beyond the band of A/A sets at 1 percent noise"
-    );
-    let (n, n2) = (set(0.0, 0.05, 7), set(0.0, 0.05, 8));
-    let c = compare(&n, &b5, Some(&n2), &GATE);
-    assert_eq!(
-        verdict(&c, "work", "wall"),
-        "within noise",
-        "a 5 percent shift lies inside the band of A/A sets at 5 percent noise"
-    );
-}
-
-#[test]
 fn exact_difference_is_always_reported() {
-    let c = compare(
-        &set(0.0, 0.05, 3),
-        &records(0.0, 0.05, 4, 11, false),
-        None,
-        &GATE,
-    );
+    let c = compare(&set(0.0, 0.05, 3), &records(0.0, 0.05, 4, 11, false), &GATE);
     let exact: Vec<_> = c
         .exact
         .iter()
@@ -141,12 +128,12 @@ fn exact_difference_is_always_reported() {
     assert_eq!(exact, [("work".to_string(), "iterations", 10.0, 11.0)]);
     assert!(text(&c).contains("iterations   10 -> 11"));
     let a = records(0.0, 0.05, 3, 4_000_000, false);
-    let c = compare(&a, &records(0.0, 0.05, 4, 4_000_001, false), None, &GATE);
+    let c = compare(&a, &records(0.0, 0.05, 4, 4_000_001, false), &GATE);
     assert!(
         text(&c).contains("iterations   4000000 -> 4000001"),
         "a difference that the rounding of a count would hide is written exactly"
     );
-    let c = compare(&a, &records(0.0, 0.05, 4, 5_000_000, false), None, &GATE);
+    let c = compare(&a, &records(0.0, 0.05, 4, 5_000_000, false), &GATE);
     assert!(text(&c).contains("iterations   4.00 M -> 5.00 M"));
 }
 
@@ -165,7 +152,7 @@ fn difference_within_a_set() {
         .unwrap()
         .1 = 12;
     a[3] = Run::new("03.json", r);
-    let c = compare(&a, &set(0.0, 0.01, 2), None, &GATE);
+    let c = compare(&a, &set(0.0, 0.01, 2), &GATE);
     let nd: Vec<_> = c
         .nondeterministic
         .iter()
@@ -181,12 +168,7 @@ fn difference_within_a_set() {
 
 #[test]
 fn structure_change() {
-    let c = compare(
-        &set(0.0, 0.01, 1),
-        &records(0.0, 0.01, 2, 10, true),
-        None,
-        &GATE,
-    );
+    let c = compare(&set(0.0, 0.01, 1), &records(0.0, 0.01, 2, 10, true), &GATE);
     let s: Vec<_> = c
         .structure
         .iter()
@@ -211,24 +193,111 @@ fn pool_alone_does_not_fail_the_default_gate() {
             .collect::<Vec<_>>()
     };
     let (a, b) = (pool(4e6, 1), pool(5.2e6, 2));
-    let c = compare(&a, &b, None, &GATE);
+    let c = compare(&a, &b, &GATE);
     assert_eq!(verdict(&c, "pool", "pool"), "slower");
     assert!(c.gate.is_empty());
-    assert!(
-        text(&c).contains("gate rule: fails where a node of at least 5% of the run is slower beyond the band in wall;")
-    );
-    let c = compare(&a, &b, None, &["wall", "pool"]);
+    assert!(text(&c)
+        .contains("gate rule: fails where a node of at least 5% of the run is slower in wall;"));
+    let c = compare(&a, &b, &["wall", "pool"]);
     assert_eq!(gated(&c), [("pool".to_string(), "pool")]);
 }
 
 #[test]
-fn too_few_rounds() {
-    let c = compare(
-        &set(0.0, 0.01, 1)[..2],
-        &set(0.5, 0.01, 2)[..2],
-        None,
-        &GATE,
-    );
-    assert_eq!(verdict(&c, "work", "wall"), "too few rounds");
+fn too_few_pairs() {
+    let k = MIN_ROUNDS - 1;
+    let c = compare(&set(0.0, 0.01, 1)[..k], &set(0.5, 0.01, 2)[..k], &GATE);
+    assert_eq!(verdict(&c, "work", "wall"), "too few pairs");
     assert!(c.gate.is_empty());
+    let from = format!("Wilcoxon signed-rank interval from {MIN_ROUNDS} pairs on");
+    assert!(text(&c).contains(&from));
+}
+
+#[test]
+fn pairs_are_rounds_where_the_record_names_agree() {
+    let (a, b) = (set(0.0, 0.01, 1), set(0.10, 0.01, 2));
+    let c = compare(&a, &b, &GATE);
+    assert!(c.by_round && c.pairs == ROUNDS);
+    assert!(text(&c).contains("A 10 records, B 10 records, 10 pairs by round"));
+    let renamed: Vec<Run> = b
+        .iter()
+        .map(|r| Run::new(format!("b{}", r.file), r.record.clone()))
+        .collect();
+    let c = compare(&a, &renamed[..8], &GATE);
+    assert!(!c.by_round && c.pairs == 8);
+    assert!(text(&c).contains("A 10 records, B 8 records, 8 pairs in name order"));
+    assert_eq!(verdict(&c, "work", "wall"), "slower");
+}
+
+#[test]
+fn coverage_named_is_that_of_the_signed_rank_interval() {
+    for (n, c, coverage) in SIGNED_RANK {
+        assert_eq!(signed_rank(n), (c, coverage));
+    }
+    let c = compare(&set(0.0, 0.01, 1), &set(0.0, 0.01, 2), &GATE);
+    assert!(text(&c).contains("95.12% Wilcoxon signed-rank interval"));
+}
+
+fn skewed_with_outliers(g: &mut Gauss) -> f64 {
+    let skew = 1.0 + 0.2 * -(1.0 - g.0.uniform()).ln();
+    let outlier = if g.0.uniform() < 0.1 { 1.5 } else { 1.0 };
+    skew * outlier * g.draw(0.0, 0.05).exp()
+}
+
+fn rounds(n: usize, shift: f64, noise: &dyn Fn(&mut Gauss) -> f64, g: &mut Gauss) -> [Vec<Run>; 2] {
+    let mut walk = 0.0;
+    let mut sets = [Vec::new(), Vec::new()];
+    for k in 0..n {
+        walk += g.draw(0.0, 0.05);
+        let round = (1.0 + k as f64 / n as f64) * f64::exp(walk);
+        for (arm, set) in sets.iter_mut().enumerate() {
+            let f = if arm == 1 { 1.0 + shift } else { 1.0 };
+            let t = (1e6 * round * f * noise(g)).round() as u64;
+            let w = [("calls", 1), ("wall", t)];
+            set.push(Hand::default().run(
+                &format!("{k:04}.json"),
+                &[(&[], &[("wall", t)]), (&["work"], &w)],
+            ));
+        }
+    }
+    sets
+}
+
+fn margin(p: f64, trials: usize) -> f64 {
+    STANDARD_ERRORS * (p * (1.0 - p) / trials as f64).sqrt()
+}
+
+#[test]
+fn false_alarms_on_one_distribution_stay_within_the_coverage() {
+    const COMPARISONS: usize = 2000;
+    for (n, _, coverage) in SIGNED_RANK {
+        let mut g = Gauss::new(n as u64);
+        let mut alarms = 0;
+        for _ in 0..COMPARISONS {
+            let [a, b] = rounds(n, 0.0, &skewed_with_outliers, &mut g);
+            let v = verdict(&compare(&a, &b, &GATE), "work", "wall");
+            alarms += (v == "slower" || v == "faster") as usize;
+        }
+        let (rate, nominal) = (alarms as f64 / COMPARISONS as f64, 1.0 - coverage);
+        let bound = nominal + margin(nominal, COMPARISONS);
+        assert!(rate <= bound, "{n} pairs: {rate} above {bound}");
+    }
+}
+
+#[test]
+fn a_five_percent_slowdown_is_found_at_ten_pairs() {
+    const COMPARISONS: usize = 1000;
+    assert_eq!(
+        MIN_EFFECT, 0.01,
+        "SHIFT_POWER is derived for this threshold"
+    );
+    let mut g = Gauss::new(1);
+    let lognormal = |g: &mut Gauss| g.draw(0.0, SHIFT_NOISE).exp();
+    let mut found = 0;
+    for _ in 0..COMPARISONS {
+        let [a, b] = rounds(SHIFT_PAIRS, SHIFT, &lognormal, &mut g);
+        found += (verdict(&compare(&a, &b, &GATE), "work", "wall") == "slower") as usize;
+    }
+    let rate = found as f64 / COMPARISONS as f64;
+    let bound = SHIFT_POWER - margin(SHIFT_POWER, COMPARISONS);
+    assert!(rate >= bound, "{rate} below {bound}");
 }

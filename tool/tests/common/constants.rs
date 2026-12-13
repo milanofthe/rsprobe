@@ -18,3 +18,40 @@ pub const WHOLE_NS: f64 = 1e-4;
 /// and the rms residual is 0.02. The bound 0.05 is more than five standard
 /// errors of the slope and 2.5 times the noise.
 pub const NOISY_FIT: f64 = 0.05;
+
+/// The signed-rank interval at the smallest numbers of pairs as (n, C,
+/// coverage), from the counts of the 2^n sign patterns by rank sum: at 5
+/// pairs C = 1, the widest interval, which misses where all 5 signs agree,
+/// 2 of 32 patterns; at 7 pairs C = 3, which misses on the 3 of 128 patterns
+/// with a rank sum of at most 2 on either side; at 10 pairs C = 9, which
+/// misses on the 25 of 1024 with a rank sum of at most 8 on either side. On
+/// sets from one distribution a verdict falls at most at the rate 1 -
+/// coverage, and the threshold MIN_EFFECT only lowers it.
+pub const SIGNED_RANK: [(usize, usize, f64); 3] = [
+    (5, 1, 1.0 - 2.0 / 32.0),
+    (7, 3, 1.0 - 6.0 / 128.0),
+    (10, 9, 1.0 - 50.0 / 1024.0),
+];
+
+/// The slowdown of B in the power test.
+pub const SHIFT: f64 = 0.05;
+
+/// The lognormal noise of a run in the power test.
+pub const SHIFT_NOISE: f64 = 0.01;
+
+/// The pairs of the power test.
+pub const SHIFT_PAIRS: usize = 10;
+
+/// Power of the verdict slower against SHIFT at SHIFT_PAIRS pairs under
+/// SHIFT_NOISE and a drift common to both runs of a round. The drift
+/// cancels in the ratio of a pair, so d_i = ln 1.05 + 0.01 (z_b - z_a) with
+/// z standard normal. Where every d_i lies above ln(1 + MIN_EFFECT), every
+/// Walsh average does and so does the interval, which happens with
+/// probability Phi((ln 1.05 - ln 1.01) / (0.01 sqrt 2))^10 = Phi(2.746)^10
+/// = 0.99698^10 = 0.970.
+pub const SHIFT_POWER: f64 = 0.970;
+
+/// Standard errors by which a rate estimated by simulation may pass its
+/// bound: with three, a correct method fails a bound for 0.13 percent of
+/// the seeds.
+pub const STANDARD_ERRORS: f64 = 3.0;

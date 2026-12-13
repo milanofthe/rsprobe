@@ -18,7 +18,7 @@ What it holds to:
 - The cost of a scope is calibrated per run and stored with it, so reported times have it subtracted and its share is known.
 - A context per problem instead of process globals. A thread pool hands the current scope to its tasks, so work on a worker is reported under the scope that started it, with the time on the calling thread and the time on workers apart.
 - Logging through the same context: filters per module, sinks for a terminal, a Python caller and a wasm host, collected warnings, progress.
-- One structured record per run, and a tool that reads it: a report with the ratios a solver is tuned by (time per nonzero, per op, per iteration), a comparison of two sets of runs (exact counts first, then timings with a confidence interval against an A/A threshold), and a scaling analysis that fits a model per scope over problem size or thread count and names the scope that departs.
+- One structured record per run, and a tool that reads it: a report with the ratios a solver is tuned by (time per nonzero, per op, per iteration), a comparison of two sets of runs (exact counts first, then timings paired by round with a distribution-free confidence interval), and a scaling analysis that fits a model per scope over problem size or thread count and names the scope that departs.
 
 ## Use
 
@@ -152,7 +152,7 @@ The commands are library functions on `rsprobe::Record`, so a program or a test 
 let runs = [rsprobe_tool::Run::new("solve", ctx.record())];
 println!("{}", rsprobe_tool::report::text(&runs, &[], false));
 let before = rsprobe_tool::load_set(&["before/"])?;
-let c = rsprobe_tool::compare::compare(&before, &runs, None, &["wall"]);
+let c = rsprobe_tool::compare::compare(&before, &runs, &["wall"]);
 ```
 
 `report RECORD...`: the tree with `wall`, `busy` and `pool` (a column where any node has a value) with the scope cost subtracted, self time and the share of the run, each time in its unit and an empty cell for zero; `!` after the name of a node whose estimated scope cost is above 10 percent of its time; and per node its measures: `N workers` for `pool/wall`, `COUNT NAME, TIME each` for an exact measure with its time per unit at scopes without tasks, `NAME TIME (SHARE)` for a noisy one (`time!`) with its share of the node's time, `NAME max VALUE` for a `max!` one, a size for the allocator's `bytes`, `freed` and `peak`. The accounting, with `inner` and `full = inner + outer` from the record's calibration:
@@ -186,26 +186,27 @@ node             calls      wall      busy      pool      self   share   measure
     task             4             3.55 ms             3.55 ms  76.9 %   4.00 M differences, 0.89 ns each
 ```
 
-`compare A B [--aa A2]`: exact measures first, every difference between the sets and within a set; then per node and noisy measure (`wall`, `busy`, `pool` and those added with `time!`) the ratio of the medians with a 95 percent bootstrap interval, against a noise band from the A/A sets when given. Exit code 1 when the `wall` of a node of at least 5 percent of the run's wall time is slower beyond the band; `busy`, `pool` and the `time!` measures get a verdict, with their share of the run's thread time, but do not fail the gate (they also grow where a worker waits), `--gate MEASURE` adds one, repeatable. The footer states the rule.
+`compare A B`: exact measures first, every difference between the sets and within a set; then per node and noisy measure (`wall`, `busy`, `pool` and those added with `time!`) the medians of A and B and the ratio B/A per pair of records. Record i of A is paired with record i of B in name order. `ab` writes round k of both arms under the same name, so a pair is a round, and what the round shares (a drift, the state of the machine) cancels in its ratio; the first line says whether the pairs are rounds. Sets from elsewhere are paired the same way, which keeps the coverage where the records of each set are exchangeable, but drift between the sets then stays in the interval. The ratio is the Hodges-Lehmann estimate with the interval of the Wilcoxon signed-rank test, whose coverage holds for any noise that both runs of a pair share in distribution, skewed or with outliers. Its coverage is the smallest one of at least 95 percent, or 93.75 percent at 5 pairs, where the widest interval falls short of 95; the output names it. A measure is slower where the interval lies above 1.01 and faster where it lies below 1/1.01. Fewer than 5 pairs give no verdict. Exit code 1 when the `wall` of a node of at least 5 percent of the run's wall time is slower; `busy`, `pool` and the `time!` measures get a verdict, with their share of the run's thread time, but do not fail the gate (they also grow where a worker waits), `--gate MEASURE` adds one, repeatable. The footer states the rule.
 
 ```
+A 10 records, B 10 records, 10 pairs by round (the same record names).
 exact measures, A -> B:
   pairs/task                       calls        4 -> 2
-noisy measures, median over records, B/A with its 95% bootstrap interval:
+noisy measures, median over records; B/A per pair, Hodges-Lehmann estimate with its 95.12% Wilcoxon signed-rank interval; slower or faster where the interval lies beyond 1%:
   node                                                A          B     B/A          interval   share  verdict
-  sort                             wall         34.6 us    28.0 us   0.808    [0.654, 0.914]   3.1 %  faster
-  pairs                            wall         1.07 ms    1.93 ms   1.807    [1.289, 2.239]  95.2 %  slower
+  sort                             wall         47.5 us    36.8 us   0.966    [0.643, 1.277]   5.2 %  within noise
+  pairs                            wall          912 us    1.39 ms   1.569    [1.342, 2.384]  92.9 %  slower
+  pairs                            pool         2.21 ms    2.22 ms   1.012    [0.886, 1.133]  70.4 %  within noise
 gate: fails on (run) wall, pairs wall
-gate rule: fails where a node of at least 5% of the run is slower beyond the band in wall; other measures get a verdict only, --gate MEASURE adds one
+gate rule: fails where a node of at least 5% of the run is slower in wall; other measures get a verdict only, --gate MEASURE adds one
 ```
 
-`ab --rounds N [--aa] -- CMD_A :: CMD_B`: runs the commands alternately, each writing its record to the path in `RSPROBE_RECORD` (`examples/workload.rs` shows the program side), then compares; `--aa` runs A a second time per round for the noise band. The order of the arms rotates per round, in blocks that put each arm once in each position, drawn with a fixed seed, and is printed per round, so a drift over the run or a warm cache does not fall on one arm. `--gate` as for `compare`. `--case NAME=ARGS`, repeated, appends ARGS to both commands per configuration and prints one table across them: the run's wall time, its verdict, the exact differences and the gate.
+`ab --rounds N -- CMD_A :: CMD_B`: runs the commands alternately for N rounds, at least 5, each writing its record to the path in `RSPROBE_RECORD` (`examples/workload.rs` shows the program side), then compares the records by round. The order of the arms rotates per round, in blocks that put each arm once in each position, drawn with a fixed seed, and is printed per round, so a drift over the run or a warm cache does not fall on one arm. `--gate` as for `compare`. `--case NAME=ARGS`, repeated, appends ARGS to both commands per configuration and prints one table across them: the run's wall time, its verdict, the exact differences and the gate.
 
 ```
-round 3/3 order b aa a
-round 3/3 b  3.44 ms
-round 3/3 aa 2.65 ms
-round 3/3 a  2.62 ms
+round 10/10 order a b
+round 10/10 a  2.12 ms
+round 10/10 b  2.61 ms
 records in /tmp/rsprobe-ab-x1y2
 ```
 

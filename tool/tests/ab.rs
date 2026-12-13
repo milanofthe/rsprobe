@@ -5,6 +5,7 @@
 mod common;
 
 use rsprobe_tool::ab::{case, schedule};
+use rsprobe_tool::constants::MIN_ROUNDS;
 use std::process::Command;
 
 fn fake(args: &[String]) {
@@ -25,7 +26,7 @@ fn one_table_across_cases() {
         .args([
             "ab",
             "--rounds",
-            "3",
+            "5",
             "--out",
             out.to_str().unwrap(),
             "--case",
@@ -38,7 +39,7 @@ fn one_table_across_cases() {
         .unwrap();
     let text = String::from_utf8(run.stdout).unwrap();
     assert_eq!(run.status.code(), Some(1), "{text}");
-    assert!(text.contains("round 3/3 large b"));
+    assert!(text.contains("round 5/5 large b"));
     let lines: Vec<&str> = text.lines().collect();
     let at = lines.iter().position(|l| l.starts_with("case")).unwrap();
     let rows: Vec<Vec<&str>> = lines[at + 1..lines.len() - 1]
@@ -59,18 +60,31 @@ fn one_table_across_cases() {
     for r in &rows {
         assert_eq!(r[8..], ["slower", "0", "fails", "on", "(run)", "wall"]);
     }
-    assert_eq!(std::fs::read_dir(out.join("large/b")).unwrap().count(), 3);
+    assert_eq!(std::fs::read_dir(out.join("large/b")).unwrap().count(), 5);
     std::fs::remove_dir_all(&out).unwrap();
 }
 
+fn too_few_rounds() {
+    let me = std::env::current_exe().unwrap();
+    let me = me.to_str().unwrap();
+    let rounds = (MIN_ROUNDS - 1).to_string();
+    let run = Command::new(env!("CARGO_BIN_EXE_rsprobe"))
+        .args(["ab", "--rounds", &rounds, "--", me, "fake", "1", "1"])
+        .args(["::", me, "fake", "2", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(2));
+    assert!(run.stdout.is_empty(), "no round runs");
+}
+
 fn order_rotates() {
-    let arms = ["a", "b", "aa"];
+    let arms = ["a", "b", "c"];
     let s = schedule(12, &arms, 1);
     assert_eq!(s, schedule(12, &arms, 1));
     for order in &s {
         let mut o = order.clone();
         o.sort();
-        assert_eq!(o, ["a", "aa", "b"]);
+        assert_eq!(o, ["a", "b", "c"]);
     }
     for block in s.chunks(3) {
         for i in 0..3 {
@@ -78,7 +92,7 @@ fn order_rotates() {
             at.sort();
             assert_eq!(
                 at,
-                ["a", "aa", "b"],
+                ["a", "b", "c"],
                 "each block of three rounds puts every arm once in every position"
             );
         }
@@ -109,6 +123,7 @@ fn main() {
     }
     for (name, test) in [
         ("one_table_across_cases", one_table_across_cases as fn()),
+        ("too_few_rounds", too_few_rounds),
         ("order_rotates", order_rotates),
         ("case_syntax", case_syntax),
     ] {

@@ -2,7 +2,8 @@
 //!
 //! A [`Context`] belongs to one problem. Scopes entered while it is current
 //! form a tree of nodes keyed by (parent node, call site); every node holds
-//! additive `u64` measures: `calls`, `wall` and `busy` in nanoseconds and,
+//! additive `u64` measures (the built-in names are in [`measure`]): `calls`,
+//! `wall` and `busy` in nanoseconds and,
 //! for work on pool threads, `worker_calls`, `pool` and `tasks` (see
 //! Threads), the
 //! counts added with [`add!`], the times added with [`time!`] and, with the
@@ -102,6 +103,7 @@ mod clock;
 mod context;
 mod events;
 mod guard;
+pub mod measure;
 mod record;
 mod sinks;
 mod site;

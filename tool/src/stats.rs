@@ -1,7 +1,7 @@
-//! Sums, medians, bootstrap intervals, the scaling fit and the serial
-//! fraction.
+//! Sums, medians, the interval of paired ratios, the scaling fit and the
+//! serial fraction.
 
-use crate::constants::{BOOTSTRAP, CONFIDENCE, LOG_POWERS, SEED};
+use crate::constants::{CONFIDENCE, LOG_POWERS};
 
 /// A sum with Neumaier's compensation (exact for integers below 2^53).
 pub fn sum(xs: impl IntoIterator<Item = f64>) -> f64 {
@@ -35,7 +35,7 @@ pub fn median(xs: &[f64]) -> f64 {
 }
 
 /// SplitMix64 (Steele, Lea and Flood, OOPSLA 2014): a small seeded
-/// generator for the bootstrap and the arm order of `ab`.
+/// generator for the arm order of `ab`.
 #[derive(Clone, Debug)]
 pub struct Rng(u64);
 
@@ -73,34 +73,59 @@ impl Rng {
     }
 }
 
-/// median(b) / median(a) and its bootstrap percentile interval at
-/// CONFIDENCE: a and b resampled independently BOOTSTRAP times with a fixed
-/// seed. Resamples with a median of zero in a are dropped.
-pub fn ratio_ci(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
-    let mut rng = Rng::new(SEED);
-    let mut resample = |xs: &[f64]| {
-        median(
-            &(0..xs.len())
-                .map(|_| xs[rng.below(xs.len())])
-                .collect::<Vec<_>>(),
-        )
-    };
-    let mut rs = Vec::with_capacity(BOOTSTRAP);
-    for _ in 0..BOOTSTRAP {
-        let (ma, mb) = (resample(a), resample(b));
-        if ma > 0.0 {
-            rs.push(mb / ma);
+/// The rank C of the signed-rank interval of n pairs and its coverage: the
+/// largest C whose interval covers at least CONFIDENCE, or C = 1, the widest
+/// interval, where no C does (n = 5: 93.75 percent). The coverage is
+/// 1 - 2 P(T+ <= C - 1) under the exact null distribution of the
+/// signed-rank statistic T+, the number of the 2^n sign patterns with each
+/// rank sum, built by adding the ranks one at a time.
+pub fn signed_rank(n: usize) -> (usize, f64) {
+    let m = n * (n + 1) / 2;
+    let mut p = vec![0.0; m + 1];
+    p[0] = 1.0;
+    for rank in 1..=n {
+        for s in (0..=m).rev() {
+            p[s] = 0.5 * (p[s] + if s >= rank { p[s - rank] } else { 0.0 });
         }
     }
-    rs.sort_by(|x, y| x.total_cmp(y));
-    let tail = (1.0 - CONFIDENCE) / 2.0;
-    let n = rs.len() as f64;
-    let at = |q: f64| {
-        rs.get(((q * n) as usize).min(rs.len().max(1) - 1))
-            .copied()
-            .unwrap_or(f64::NAN)
-    };
-    (median(b) / median(a), at(tail), at(1.0 - tail))
+    let (mut c, mut below) = (1, p[0]);
+    while c < m && 2.0 * (below + p[c]) <= 1.0 - CONFIDENCE {
+        below += p[c];
+        c += 1;
+    }
+    (c, 1.0 - 2.0 * below)
+}
+
+/// The ratio b_i / a_i of n paired values, as the Hodges-Lehmann estimate
+/// and the distribution-free interval of the Wilcoxon signed-rank test, in
+/// log space: of the n(n+1)/2 Walsh averages (d_i + d_j) / 2, i <= j, of
+/// d_i = ln(b_i / a_i), the median, and the C-th smallest and C-th largest
+/// with C and the coverage from [`signed_rank`] (Hodges and Lehmann, Ann.
+/// Math. Statist. 34, 1963; Hollander, Wolfe and Chicken, Nonparametric
+/// Statistical Methods, 3rd ed., 2014, sec. 3.2). Returns (estimate, lo, hi)
+/// as ratios. The coverage is exact for independent pairs whose d_i are
+/// symmetric about their center, whatever their shape: on A/A sets the two
+/// runs of a pair are exchangeable, which makes d_i symmetric about 0, and
+/// a factor common to both runs of a pair (drift across rounds) cancels in
+/// d_i. In a simulation of 2000 set pairs per case against a sign-test
+/// interval, a paired t interval, a paired percentile bootstrap and the
+/// bootstrap of independent sets, it held its coverage at 5 to 20 pairs
+/// under normal, skewed, outlying, bimodal and drifting noise. The paired
+/// bootstrap covered 87 percent at 7 pairs, the paired t interval lost most
+/// of its power where one run in ten is an outlier, and the sign-test
+/// interval covers up to 99.2 percent at 6 to 8 pairs and has less power
+/// there than at 5 (the numbers are in the pull request that introduced
+/// this function).
+pub fn paired_ratio(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
+    let d: Vec<f64> = a.iter().zip(b).map(|(x, y)| (y / x).ln()).collect();
+    let mut walsh = Vec::with_capacity(d.len() * (d.len() + 1) / 2);
+    for (i, x) in d.iter().enumerate() {
+        walsh.extend(d[i..].iter().map(|y| 0.5 * (x + y)));
+    }
+    walsh.sort_by(|x, y| x.total_cmp(y));
+    let c = signed_rank(d.len()).0;
+    let m = walsh.len();
+    (median(&walsh).exp(), walsh[c - 1].exp(), walsh[m - c].exp())
 }
 
 /// Least-squares a + b x through the points; (a, b, rms residual).

@@ -1,6 +1,6 @@
 //! `ab`: two commands run alternately, each writing one record per round.
 
-use crate::constants::AB_SEED;
+use crate::constants::{AB_SEED, MIN_ROUNDS};
 use crate::stats::Rng;
 use crate::Result;
 use rsprobe::units::time;
@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
 
-/// The record directories of a case: A, B and A again for the noise band.
-pub type Sets = (PathBuf, PathBuf, Option<PathBuf>);
+/// The record directories of a case: A and B.
+pub type Sets = (PathBuf, PathBuf);
 
 /// `NAME=ARGS` as (NAME, ARGS split as a POSIX shell does).
 pub fn case(text: &str) -> Result<(String, Vec<String>)> {
@@ -72,7 +72,7 @@ pub fn schedule<T: Clone>(rounds: usize, arms: &[T], seed: u64) -> Vec<Vec<T>> {
 }
 
 /// Runs `CMD_A :: CMD_B` (argv split at `::`) alternately for the given
-/// rounds, A, B and with aa A again, in the order of [`schedule`] printed
+/// rounds, at least MIN_ROUNDS, A and B in the order of [`schedule`] printed
 /// per round, each with RSPROBE_RECORD set to its record's path under out
 /// (a new temporary directory by default), and prints a line per finished
 /// run. With cases, (NAME, ARGS) pairs, a round runs each case in turn, its
@@ -81,18 +81,19 @@ pub fn schedule<T: Clone>(rounds: usize, arms: &[T], seed: u64) -> Vec<Vec<T>> {
 pub fn run(
     rounds: usize,
     argv: &[String],
-    aa: bool,
     out: Option<&str>,
     cases: &[(String, Vec<String>)],
 ) -> Result<Vec<(String, Sets)>> {
     let usage = || "expected CMD_A :: CMD_B".to_string();
     let i = argv.iter().position(|a| a == "::").ok_or_else(usage)?;
-    let mut arms = vec![("a", &argv[..i]), ("b", &argv[i + 1..])];
-    if aa {
-        arms.push(("aa", &argv[..i]));
-    }
+    let arms = [("a", &argv[..i]), ("b", &argv[i + 1..])];
     if arms.iter().any(|a| a.1.is_empty()) {
         return Err(usage());
+    }
+    if rounds < MIN_ROUNDS {
+        return Err(format!(
+            "--rounds {rounds}: a verdict needs {MIN_ROUNDS} rounds at least"
+        ));
     }
     let one = [(String::new(), Vec::new())];
     let cases = if cases.is_empty() { &one[..] } else { cases };
@@ -151,11 +152,8 @@ pub fn run(
         }
     }
     println!("records in {}", out.display());
-    let sets = cases.iter().map(|(c, _)| {
-        (
-            c.clone(),
-            (dir(c, "a"), dir(c, "b"), aa.then(|| dir(c, "aa"))),
-        )
-    });
+    let sets = cases
+        .iter()
+        .map(|(c, _)| (c.clone(), (dir(c, "a"), dir(c, "b"))));
     Ok(sets.collect())
 }

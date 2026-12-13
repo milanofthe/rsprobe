@@ -2,6 +2,7 @@
 
 use crate::records::{children, Nodes, Path, Run, Values};
 use crate::stats::sum;
+use rsprobe::measure::{BUSY, CALLS, POOL, TASKS, WALL, WORKER_CALLS};
 
 /// A record's corrected nodes and its run totals, see [`corrected`].
 pub type Corrected = (Nodes, Values);
@@ -10,7 +11,7 @@ pub type Corrected = (Nodes, Values);
 /// instances or in its tasks: it has both. [`corrected`] takes them as run
 /// in its tasks.
 pub fn mixed(v: &Values) -> bool {
-    v.get("worker_calls") > 0.0 && v.get("tasks") > 0.0
+    v.get(WORKER_CALLS) > 0.0 && v.get(TASKS) > 0.0
 }
 
 /// Per node whether tasks were entered at it: it has tasks, or, in a record
@@ -18,12 +19,11 @@ pub fn mixed(v: &Values) -> bool {
 /// task), it has no worker instances of its own and a child has some.
 pub fn entered(nodes: &Nodes, kids: &[Vec<usize>]) -> Vec<bool> {
     let v = |i: usize, m: &str| nodes.vals[i].get(m);
-    let timed = nodes.vals.iter().any(|x| x.get("tasks") > 0.0);
-    let issued = |i: usize| {
-        v(i, "worker_calls") == 0.0 && kids[i].iter().any(|&k| v(k, "worker_calls") > 0.0)
-    };
+    let timed = nodes.vals.iter().any(|x| x.get(TASKS) > 0.0);
+    let issued =
+        |i: usize| v(i, WORKER_CALLS) == 0.0 && kids[i].iter().any(|&k| v(k, WORKER_CALLS) > 0.0);
     let at = |i: usize| match timed {
-        true => v(i, "tasks") > 0.0,
+        true => v(i, TASKS) > 0.0,
         false => issued(i),
     };
     (0..nodes.vals.len()).map(at).collect()
@@ -70,7 +70,7 @@ pub fn corrected(run: &Run) -> Corrected {
     let full = inner + outer;
     let kids = children(nodes);
     let v = |i: usize, m: &str| nodes.vals[i].get(m);
-    let ctx = |i: usize| v(i, "calls") - v(i, "worker_calls");
+    let ctx = |i: usize| v(i, CALLS) - v(i, WORKER_CALLS);
     fn sum_down_to(
         kids: &[Vec<usize>],
         i: usize,
@@ -92,15 +92,15 @@ pub fn corrected(run: &Run) -> Corrected {
     let mut out = nodes.clone();
     for (i, o) in out.vals.iter_mut().enumerate() {
         let c = sum_down_to(&kids, i, &ctx, &|_| false);
-        let w = sum_down_to(&kids, i, &|k| v(k, "worker_calls"), &tasks);
+        let w = sum_down_to(&kids, i, &|k| v(k, WORKER_CALLS), &tasks);
         let (bw, bp) = if tasks(i) { (0.0, w) } else { (w, 0.0) };
-        let wall = fix(v(i, "wall"), ctx(i) * inner + c * full);
-        let busy = fix(v(i, "busy"), v(i, "worker_calls") * inner + bw * full);
-        o.set("wall", wall);
-        o.set("busy", busy);
-        o.set("pool", fix(v(i, "pool"), bp * full));
+        let wall = fix(v(i, WALL), ctx(i) * inner + c * full);
+        let busy = fix(v(i, BUSY), v(i, WORKER_CALLS) * inner + bw * full);
+        o.set(WALL, wall);
+        o.set(BUSY, busy);
+        o.set(POOL, fix(v(i, POOL), bp * full));
         o.set("time", wall + busy);
-        o.set("cost", v(i, "wall") + v(i, "busy") - wall - busy);
+        o.set("cost", v(i, WALL) + v(i, BUSY) - wall - busy);
     }
     let self_time: Vec<f64> = (0..out.vals.len())
         .map(|i| {
@@ -108,36 +108,36 @@ pub fn corrected(run: &Run) -> Corrected {
                 true => out.vals[i].get(x),
                 false => out.vals[i].get(x) - sum(kids[i].iter().map(|&k| out.vals[k].get(x))),
             };
-            o("wall", true) + o("busy", !tasks(i))
+            o(WALL, true) + o(BUSY, !tasks(i))
         })
         .collect();
     for (o, own) in out.vals.iter_mut().zip(self_time) {
         o.set("self", own);
     }
     let untimed_tasks: Vec<usize> = (0..nodes.vals.len())
-        .filter(|&i| tasks(i) && v(i, "tasks") == 0.0)
+        .filter(|&i| tasks(i) && v(i, TASKS) == 0.0)
         .flat_map(|i| kids[i].iter().copied())
-        .filter(|&k| v(k, "worker_calls") > 0.0)
+        .filter(|&k| v(k, WORKER_CALLS) > 0.0)
         .collect();
     let totals = |t: &Nodes| {
         let top = t.iter().filter(|(p, _)| p.len() == 1);
-        let wall = match nodes.get(&Path::new()).map_or(0.0, |v| v.get("wall")) {
-            0.0 => sum(top.map(|(_, v)| v.get("wall"))),
-            _ => t.get(&Path::new()).map_or(0.0, |v| v.get("wall")),
+        let wall = match nodes.get(&Path::new()).map_or(0.0, |v| v.get(WALL)) {
+            0.0 => sum(top.map(|(_, v)| v.get(WALL))),
+            _ => t.get(&Path::new()).map_or(0.0, |v| v.get(WALL)),
         };
-        let pool = sum(t.vals.iter().map(|v| v.get("pool")));
+        let pool = sum(t.vals.iter().map(|v| v.get(POOL)));
         (
             wall,
             pool,
-            sum(untimed_tasks.iter().map(|&k| t.vals[k].get("busy"))),
+            sum(untimed_tasks.iter().map(|&k| t.vals[k].get(BUSY))),
         )
     };
     let (wall, pool, untimed) = totals(&out);
     let (rw, rp, ru) = totals(nodes);
-    let cost = sum(nodes.vals.iter().map(|v| v.get("calls"))) * full;
+    let cost = sum(nodes.vals.iter().map(|v| v.get(CALLS))) * full;
     let run = Values(vec![
-        ("wall", wall),
-        ("pool", pool),
+        (WALL, wall),
+        (POOL, pool),
         ("untimed", untimed),
         ("thread", wall + pool + untimed),
         ("raw", rw + rp + ru),
@@ -150,7 +150,7 @@ pub fn corrected(run: &Run) -> Corrected {
 /// any other time (`time`, `busy`, `pool`, a `time!` measure) of the run's
 /// thread time.
 pub fn share(v: &Values, run: &Values, x: &str) -> f64 {
-    let t = run.get(if x == "wall" { "wall" } else { "thread" });
+    let t = run.get(if x == WALL { WALL } else { "thread" });
     match t {
         0.0 => 0.0,
         t => v.get(x) / t,

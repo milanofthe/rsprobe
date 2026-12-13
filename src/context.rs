@@ -7,23 +7,23 @@ use crate::record::{Calibration, Node, Param, Record, ThreadNodes};
 use crate::site::{lock, registry, Registry};
 use crate::stream::Stream;
 use crate::thread::{Base, NONE, THREAD};
-use crate::{Guard, Level, Sink};
+use crate::{measure, Guard, Level, Sink};
 use std::collections::BTreeMap;
 use std::fmt::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 pub(crate) const BUILTIN: [(&str, bool); 10] = [
-    ("calls", true),
-    ("wall", false),
-    ("busy", false),
-    ("worker_calls", true),
-    ("pool", false),
-    ("tasks", true),
-    ("bytes", true),
-    ("allocs", true),
-    ("freed", true),
-    ("peak", true),
+    (measure::CALLS, true),
+    (measure::WALL, false),
+    (measure::BUSY, false),
+    (measure::WORKER_CALLS, true),
+    (measure::POOL, false),
+    (measure::TASKS, true),
+    (measure::BYTES, true),
+    (measure::ALLOCS, true),
+    (measure::FREED, true),
+    (measure::PEAK, true),
 ];
 pub(crate) const CALLS: usize = 0;
 pub(crate) const WALL: usize = 1;
