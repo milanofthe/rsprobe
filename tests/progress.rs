@@ -147,6 +147,96 @@ fn threads_of_one_run_read_the_clock_in_the_order_they_pace() {
     assert_eq!(seen, ["1/10", "2/10"]);
 }
 
+const THREADS: usize = 8;
+const CALLS_PER_THREAD_AND_STEP: u64 = 100;
+const INTERVAL_NS: u64 = 1_000;
+const INTERVALS: u64 = 5;
+
+fn half_interval_steps_on_threads(
+    clock: &AtomicU64,
+    from_ns: u64,
+    steps: u64,
+    report: impl Fn(u64) + Sync,
+) {
+    let h = rsprobe::current();
+    let step = std::sync::Barrier::new(THREADS + 1);
+    std::thread::scope(|s| {
+        for _ in 0..THREADS {
+            s.spawn(|| {
+                let _g = h.enter();
+                let mut done = 0;
+                for _ in 0..steps {
+                    step.wait();
+                    for _ in 0..CALLS_PER_THREAD_AND_STEP {
+                        done += 1;
+                        report(done);
+                    }
+                    step.wait();
+                }
+            });
+        }
+        for k in 0..steps {
+            clock.store(from_ns + k * INTERVAL_NS / 2, SeqCst);
+            step.wait();
+            step.wait();
+        }
+    });
+}
+
+fn times_and_texts(buffer: &Buffer) -> Vec<(u64, String)> {
+    let mut seen = Vec::new();
+    buffer.drain(|e, _| seen.push((e.time, e.kind.to_string())));
+    seen
+}
+
+#[test]
+fn threads_calling_a_site_with_a_total_share_a_run_that_passes_once_an_interval() {
+    static CLOCK: AtomicU64 = AtomicU64::new(0);
+    let buffer = Buffer::default();
+    let ctx = Context::builder()
+        .clock(|| CLOCK.load(SeqCst))
+        .progress_interval(INTERVAL_NS)
+        .sink(buffer.clone())
+        .build();
+    let _on = ctx.enter();
+    let total = CALLS_PER_THREAD_AND_STEP * (2 * INTERVALS + 1) + 1;
+    let report = |done: u64| progress!(done, total);
+    half_interval_steps_on_threads(&CLOCK, 0, 2 * INTERVALS + 1, report);
+    report(total);
+    let end = INTERVALS * INTERVAL_NS;
+    half_interval_steps_on_threads(&CLOCK, end + INTERVAL_NS / 2, 1, report);
+    report(total);
+    let seen = times_and_texts(&buffer);
+    let times: Vec<u64> = seen.iter().map(|e| e.0).collect();
+    let mut expected: Vec<u64> = (1..=INTERVALS).map(|k| k * INTERVAL_NS).collect();
+    expected.push(end);
+    assert_eq!(
+        times, expected,
+        "one event an interval over all threads and the end of the run; a second run shorter than the interval reports nothing"
+    );
+    assert_eq!(seen.last().unwrap().1, format!("{total}/{total}"));
+}
+
+#[test]
+fn threads_calling_a_site_without_a_total_pass_once_an_interval_each() {
+    static CLOCK: AtomicU64 = AtomicU64::new(0);
+    let buffer = Buffer::default();
+    let ctx = Context::builder()
+        .clock(|| CLOCK.load(SeqCst))
+        .progress_interval(INTERVAL_NS)
+        .sink(buffer.clone())
+        .build();
+    let _on = ctx.enter();
+    half_interval_steps_on_threads(&CLOCK, 0, 2 * INTERVALS + 1, |done| progress!(done, 0));
+    let mut times: Vec<u64> = times_and_texts(&buffer).iter().map(|e| e.0).collect();
+    times.sort();
+    let each_thread = (1..=INTERVALS).map(|k| k * INTERVAL_NS);
+    let expected: Vec<u64> = each_thread
+        .flat_map(|t| std::iter::repeat_n(t, THREADS))
+        .collect();
+    assert_eq!(times, expected, "each thread has a run of its own");
+}
+
 #[test]
 fn progress_stays_usable_after_the_clock_panicked_under_the_site_lock() {
     thread_local!(static PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
@@ -169,4 +259,22 @@ fn progress_stays_usable_after_the_clock_panicked_under_the_site_lock() {
     let mut seen = Vec::new();
     buffer.drain(|e, _| seen.push(e.kind.to_string()));
     assert_eq!(seen, ["2/2"]);
+}
+
+#[test]
+fn the_units_of_progress_may_come_from_code_that_records() {
+    let buffer = Buffer::default();
+    let ctx = Context::builder()
+        .progress_interval(0)
+        .sink(buffer.clone())
+        .build();
+    let _on = ctx.enter();
+    let counted = || {
+        rsprobe::add!("counted", 1);
+        1
+    };
+    progress!(counted(), 1);
+    let mut seen = Vec::new();
+    buffer.drain(|e, _| seen.push(e.kind.to_string()));
+    assert_eq!(seen, ["1/1"]);
 }

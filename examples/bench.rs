@@ -246,6 +246,13 @@ fn main() {
             median_ns_per_call_on_threads(n, || h.enter(), not_due),
         );
     }
+    let not_due_without_a_total = |i: u32| progress!(i, 0);
+    for n in threads() {
+        row(
+            &format!("progress!, not due, no total, {n} threads"),
+            median_ns_per_call_on_threads(n, || h.enter(), not_due_without_a_total),
+        );
+    }
     {
         let streamed = Context::builder().stream().build();
         let _on = streamed.enter();
