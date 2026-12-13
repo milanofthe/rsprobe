@@ -189,23 +189,24 @@ node             calls      wall      busy      pool      self   share   measure
 `compare A B`: exact measures first, every difference between the sets and within a set; then per node and noisy measure (`wall`, `busy`, `pool` and those added with `time!`) the medians of A and B and the ratio B/A per pair of records. Record i of A is paired with record i of B in name order. `ab` writes round k of both arms under the same name, so a pair is a round, and what the round shares (a drift, the state of the machine) cancels in its ratio; the first line says whether the pairs are rounds. Sets from elsewhere are paired the same way, which keeps the coverage where the records of each set are exchangeable, but drift between the sets then stays in the interval. The ratio is the Hodges-Lehmann estimate with the interval of the Wilcoxon signed-rank test, whose coverage holds for any noise that both runs of a pair share in distribution, skewed or with outliers. Its coverage is the smallest one of at least 95 percent, or 93.75 percent at 5 pairs, where the widest interval falls short of 95; the output names it. A measure is slower where the interval lies above 1.01 and faster where it lies below 1/1.01. Fewer than 5 pairs give no verdict. Exit code 1 when the `wall` of a node of at least 5 percent of the run's wall time is slower; `busy`, `pool` and the `time!` measures get a verdict, with their share of the run's thread time, but do not fail the gate (they also grow where a worker waits), `--gate MEASURE` adds one, repeatable. The footer states the rule.
 
 ```
+A 10 records, B 10 records, 10 pairs by round (the same record names).
 exact measures, A -> B:
   pairs/task                       calls        4 -> 2
-noisy measures, median over records, B/A with its 95% bootstrap interval:
+noisy measures, median over records; B/A per pair, Hodges-Lehmann estimate with its 95.12% Wilcoxon signed-rank interval; slower or faster where the interval lies beyond 1%:
   node                                                A          B     B/A          interval   share  verdict
-  sort                             wall         34.6 us    28.0 us   0.808    [0.654, 0.914]   3.1 %  faster
-  pairs                            wall         1.07 ms    1.93 ms   1.807    [1.289, 2.239]  95.2 %  slower
+  sort                             wall         47.5 us    36.8 us   0.966    [0.643, 1.277]   5.2 %  within noise
+  pairs                            wall          912 us    1.39 ms   1.569    [1.342, 2.384]  92.9 %  slower
+  pairs                            pool         2.21 ms    2.22 ms   1.012    [0.886, 1.133]  70.4 %  within noise
 gate: fails on (run) wall, pairs wall
-gate rule: fails where a node of at least 5% of the run is slower beyond the band in wall; other measures get a verdict only, --gate MEASURE adds one
+gate rule: fails where a node of at least 5% of the run is slower in wall; other measures get a verdict only, --gate MEASURE adds one
 ```
 
 `ab --rounds N -- CMD_A :: CMD_B`: runs the commands alternately for N rounds, at least 5, each writing its record to the path in `RSPROBE_RECORD` (`examples/workload.rs` shows the program side), then compares the records by round. The order of the arms rotates per round, in blocks that put each arm once in each position, drawn with a fixed seed, and is printed per round, so a drift over the run or a warm cache does not fall on one arm. `--gate` as for `compare`. `--case NAME=ARGS`, repeated, appends ARGS to both commands per configuration and prints one table across them: the run's wall time, its verdict, the exact differences and the gate.
 
 ```
-round 3/3 order b aa a
-round 3/3 b  3.44 ms
-round 3/3 aa 2.65 ms
-round 3/3 a  2.62 ms
+round 10/10 order a b
+round 10/10 a  2.12 ms
+round 10/10 b  2.61 ms
 records in /tmp/rsprobe-ab-x1y2
 ```
 

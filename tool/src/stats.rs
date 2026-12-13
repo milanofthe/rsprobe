@@ -109,11 +109,13 @@ pub fn signed_rank(n: usize) -> (usize, f64) {
 /// a factor common to both runs of a pair (drift across rounds) cancels in
 /// d_i. In a simulation of 2000 set pairs per case against a sign-test
 /// interval, a paired t interval, a paired percentile bootstrap and the
-/// bootstrap of independent sets, this one held its coverage at 5 to 20
-/// pairs under normal, skewed, outlying, bimodal and drifting noise and had
-/// the highest power over the cases taken together; the paired bootstrap
-/// covered 87 percent at 7 pairs (the numbers are in the pull request that
-/// introduced this function).
+/// bootstrap of independent sets, it held its coverage at 5 to 20 pairs
+/// under normal, skewed, outlying, bimodal and drifting noise. The paired
+/// bootstrap covered 87 percent at 7 pairs, the paired t interval lost most
+/// of its power where one run in ten is an outlier, and the sign-test
+/// interval covers up to 99.2 percent at 6 to 8 pairs and has less power
+/// there than at 5 (the numbers are in the pull request that introduced
+/// this function).
 pub fn paired_ratio(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
     let d: Vec<f64> = a.iter().zip(b).map(|(x, y)| (y / x).ln()).collect();
     let mut walsh = Vec::with_capacity(d.len() * (d.len() + 1) / 2);
