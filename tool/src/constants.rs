@@ -1,5 +1,7 @@
 //! Thresholds and sizes of the tool, each with the reason for its value.
 
+use rsprobe::measure::WALL;
+
 /// Bootstrap resamples per interval. Percentile intervals need on the order
 /// of a thousand (Efron and Tibshirani, An Introduction to the Bootstrap,
 /// ch. 13); 2000 keeps the Monte Carlo error of a 2.5 percent quantile at
@@ -49,7 +51,7 @@ pub const DEPARTURE: f64 = 0.1;
 /// a worker waits (a task parked until a decision) without anything running
 /// slower, and a time! measure is the program's own reading; they get a
 /// verdict only.
-pub const GATE: [&str; 1] = ["wall"];
+pub const GATE: [&str; 1] = [WALL];
 
 /// Seed of the arm order of ab, so that the same rounds run in the same
 /// order.

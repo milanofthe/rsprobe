@@ -5,6 +5,7 @@ use crate::fmt::{apart, g, interval, path, ratio};
 use crate::overhead::{corrected, share, Corrected};
 use crate::records::{preorder, union, Nodes, Path, Run};
 use crate::stats::{median, ratio_ci};
+use rsprobe::measure::{BUSY, POOL, WALL};
 use rsprobe::units::{self, count, time};
 
 /// A noisy measure at a node: medians in A and B, B/A with its bootstrap
@@ -74,7 +75,7 @@ pub fn compare(a: &[Run], b: &[Run], aa: Option<&[Run]>, gate: &[&str]) -> Compa
     let caa: Option<Vec<_>> = aa.map(|aa| aa.iter().map(corrected).collect());
     let exact = union(a.iter().chain(b), |r| r.kind("exact"));
     let mut noisy = union(a.iter().chain(b), |r| r.kind("noisy"));
-    let timed = ["wall", "busy", "pool"];
+    let timed = [WALL, BUSY, POOL];
     noisy.retain(|m| !timed.contains(m));
     let all: Vec<&Corrected> = ca.iter().chain(&cb).collect();
     let mut out = Comparison {
@@ -265,7 +266,7 @@ pub fn table(cases: &[(String, Comparison)]) -> String {
         let run = c
             .noisy
             .iter()
-            .find(|r| r.path.is_empty() && r.measure == "wall");
+            .find(|r| r.path.is_empty() && r.measure == WALL);
         let (a, b, r, verdict) = run.map_or((0.0, 0.0, None, "no run time"), |r| {
             (r.a, r.b, r.ratio, r.verdict)
         });

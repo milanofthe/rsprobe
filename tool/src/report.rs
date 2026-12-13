@@ -10,17 +10,18 @@ use crate::records::{
 };
 use crate::stats::{median, sum};
 use crate::Result;
+use rsprobe::measure::{BUSY, BYTES, CALLS, FREED, PEAK, POOL, TASKS, WALL, WORKER_CALLS};
 use rsprobe::units::{bytes, count, share, time};
 use rsprobe::Param;
 
 /// Values of a node that are not user measures.
 pub const BUILTIN: [&str; 9] = [
-    "calls",
-    "wall",
-    "busy",
-    "worker_calls",
-    "pool",
-    "tasks",
+    CALLS,
+    WALL,
+    BUSY,
+    WORKER_CALLS,
+    POOL,
+    TASKS,
     "time",
     "self",
     "cost",
@@ -108,8 +109,8 @@ pub fn ratios(
             set(format!("{m}/time"), x / t);
         }
     }
-    if v.get("wall") > 0.0 && v.get("pool") > 0.0 {
-        set("pool/wall".into(), v.get("pool") / v.get("wall"));
+    if v.get(WALL) > 0.0 && v.get(POOL) > 0.0 {
+        set("pool/wall".into(), v.get(POOL) / v.get(WALL));
     }
     for (a, b) in asked {
         if v.get(b) != 0.0 {
@@ -145,7 +146,7 @@ pub fn rows(runs: &[Run], asked: &[(String, String)], summed: bool) -> (Vec<Row>
     for p in preorder(&nodes.keys) {
         let v = nodes.get(&p).cloned().unwrap_or_default();
         let tasks = nodes.index(&p).is_some_and(|i| entered[i]);
-        let own_time_outside_any_pool = v.get("calls") != 0.0 && v.get("self") > 0.0 && !tasks;
+        let own_time_outside_any_pool = v.get(CALLS) != 0.0 && v.get("self") > 0.0 && !tasks;
         let mut row = Values(BUILTIN.iter().map(|&m| (m, v.get(m))).collect());
         row.0.extend(v.0.iter().filter(|m| !BUILTIN.contains(&m.0)));
         let v = &v;
@@ -199,7 +200,7 @@ pub fn warnings(runs: &[Run]) -> (Vec<(Path, &'static str, String, u64)>, u64) {
 }
 
 /// The allocator's counters in bytes; its `allocs` is a count.
-pub const BYTES: [&str; 3] = ["bytes", "freed", "peak"];
+pub const IN_BYTES: [&str; 3] = [BYTES, FREED, PEAK];
 
 const TIME_WIDTH: usize = "999:59:59".len();
 const CALLS_WIDTH: usize = 8;
@@ -226,7 +227,7 @@ fn label(r: &Row) -> String {
 }
 
 fn value(m: &str, x: f64) -> String {
-    match BYTES.contains(&m) {
+    match IN_BYTES.contains(&m) {
         true => bytes(x).to_string(),
         false => count(x).to_string(),
     }
@@ -252,7 +253,7 @@ pub fn measure(m: &str, x: f64, range: Option<(f64, f64)>, noisy: &Set, max: &Se
         None => value(m, x),
     };
     let differs = if range.is_some() { " differs" } else { "" };
-    match BYTES.contains(&m) {
+    match IN_BYTES.contains(&m) {
         true => format!("{m} {x}{differs}"),
         false => format!("{x} {m}{differs}"),
     }
@@ -286,7 +287,7 @@ pub fn text(runs: &[Run], asked: &[(String, String)], summed: bool) -> String {
         0 => String::new(),
         n => format!(" Schema 2 in {n} of {k}: no split by kind of thread, busy includes the handle guard spans (wall + busy counts a section twice), worker_calls taken as calls where wall is 0."),
     };
-    let cols: Vec<&str> = ["wall", "busy", "pool"]
+    let cols: Vec<&str> = [WALL, BUSY, POOL]
         .into_iter()
         .filter(|m| rs.iter().any(|r| r.v.get(m) != 0.0))
         .collect();
@@ -309,7 +310,7 @@ pub fn text(runs: &[Run], asked: &[(String, String)], summed: bool) -> String {
         ),
         format!(
             "run: wall {}, thread time {}{}, scope cost {}",
-            time(run.get("wall")),
+            time(run.get(WALL)),
             if run.get("untimed") > 0.0 {
                 "at least "
             } else {
@@ -321,11 +322,11 @@ pub fn text(runs: &[Run], asked: &[(String, String)], summed: bool) -> String {
         String::new(),
         format!(
             "{:<w$} {:>CALLS_WIDTH$}{head} {:>TIME_WIDTH$} {:>SHARE_WIDTH$}   measures",
-            "node", "calls", "self", "share"
+            "node", CALLS, "self", "share"
         ),
     ];
     let mut noisy = union(runs, |r| r.kind("noisy"));
-    noisy.extend(["wall", "busy", "pool", "time"]);
+    noisy.extend([WALL, BUSY, POOL, "time"]);
     let max = union(runs, |r| r.kind("max"));
     for (r, label) in rs.iter().zip(&labels) {
         let ratio = |k: &str| r.ratios.iter().find(|x| x.0 == k).map(|x| x.1);
@@ -334,7 +335,7 @@ pub fn text(runs: &[Run], asked: &[(String, String)], summed: bool) -> String {
             .map(|x| format!("{} workers", count(x)))
             .into_iter()
             .collect();
-        let spread = ["calls", "time"]
+        let spread = [CALLS, "time"]
             .into_iter()
             .filter_map(|m| range(m).map(|s| measure(m, r.v.get(m), Some(s), &noisy, &max)));
         user.extend(spread);
@@ -357,7 +358,7 @@ pub fn text(runs: &[Run], asked: &[(String, String)], summed: bool) -> String {
         out.push(
             format!(
                 "{label:<w$} {:>CALLS_WIDTH$}{times} {:>TIME_WIDTH$} {:>SHARE_WIDTH$}   {}",
-                cell(count, r.v.get("calls")),
+                cell(count, r.v.get(CALLS)),
                 cell(time, r.v.get("self")),
                 share(r.share),
                 user.join(", ")
@@ -440,7 +441,7 @@ pub fn threads(runs: &[Run], node: Option<&str>) -> Result<String> {
             return Err(format!("{}: no node {}", r.file, node.unwrap_or("None")));
         }
         let (mut noisy, max) = (r.kind("noisy"), r.kind("max"));
-        noisy.extend(["wall", "busy", "pool"]);
+        noisy.extend([WALL, BUSY, POOL]);
         out.push(format!(
             "{}: {} threads, recorded values (scope cost not subtracted)",
             r.file,
@@ -451,20 +452,20 @@ pub fn threads(runs: &[Run], node: Option<&str>) -> Result<String> {
             .iter()
             .map(String::len)
             .fold("node".len(), usize::max);
-        let head: String = ["wall", "busy", "pool"]
+        let head: String = [WALL, BUSY, POOL]
             .iter()
             .map(|m| format!(" {m:>TIME_WIDTH$}"))
             .collect();
         out.push(format!(
             "{:<w$} {:>6} {:<7} {:>CALLS_WIDTH$}{head} {:>9}  measures",
-            "node", "thread", "via", "calls", "load"
+            "node", "thread", "via", CALLS, "load"
         ));
         for (p, label) in paths.iter().zip(labels) {
             let vs: Vec<_> = ts
                 .iter()
                 .filter_map(|(t, n)| n.get(p).map(|v| (t, v)))
                 .collect();
-            let work = |v: &Values| v.get("busy") + v.get("pool");
+            let work = |v: &Values| v.get(BUSY) + v.get(POOL);
             let busy: Vec<f64> = vs.iter().map(|v| work(v.1)).filter(|&b| b > 0.0).collect();
             let mean = if busy.is_empty() {
                 0.0
@@ -477,7 +478,7 @@ pub fn threads(runs: &[Run], node: Option<&str>) -> Result<String> {
                     v.0.iter()
                         .filter(|m| !BUILTIN.contains(&m.0) && m.1 != 0.0)
                         .map(|&(m, x)| measure(m, x, None, &noisy, &max));
-                let times: String = ["wall", "busy", "pool"]
+                let times: String = [WALL, BUSY, POOL]
                     .iter()
                     .map(|m| format!(" {:>TIME_WIDTH$}", cell(time, v.get(m))))
                     .collect();
@@ -486,7 +487,7 @@ pub fn threads(runs: &[Run], node: Option<&str>) -> Result<String> {
                     "{label:<w$} {:>6} {:<7} {:>CALLS_WIDTH$}{times} {:>9}  {}",
                     t.index,
                     if t.handle { "handle" } else { "context" },
-                    cell(count, v.get("calls")),
+                    cell(count, v.get(CALLS)),
                     if b != 0.0 {
                         format!("{:.3}", b / mean)
                     } else {

@@ -3,6 +3,7 @@
 use crate::constants::SCHEMAS;
 use crate::json::Json;
 use crate::Result;
+use rsprobe::measure::{BUSY, CALLS, WALL, WORKER_CALLS};
 use rsprobe::{Calibration, Event, Kind, Level, Node, Param, Record, Site, ThreadNodes};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::Hash;
@@ -340,8 +341,8 @@ pub fn read(file: &str, text: &str) -> Result<Run> {
     };
     let split = |mut values: Vec<(&'static str, u64)>| {
         let get = |m| values.iter().find(|v| v.0 == m).map_or(0, |v| v.1);
-        if schema == 2 && get("wall") == 0 && get("busy") > 0 {
-            values.push(("worker_calls", get("calls")));
+        if schema == 2 && get(WALL) == 0 && get(BUSY) > 0 {
+            values.push((WORKER_CALLS, get(CALLS)));
         }
         values
     };
@@ -451,7 +452,7 @@ pub fn read(file: &str, text: &str) -> Result<Run> {
         ))
     });
     if schema == 2 {
-        measures.push(("worker_calls", true));
+        measures.push((WORKER_CALLS, true));
     }
     let record = Record {
         params: params.collect::<Result<_>>()?,

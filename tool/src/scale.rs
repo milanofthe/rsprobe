@@ -8,6 +8,7 @@ use crate::records::{median_nodes, preorder, union, Nodes, Path, Run, Set, Value
 use crate::report::BUILTIN;
 use crate::stats::{karp_flatt, local_exponent, power_fit};
 use crate::Result;
+use rsprobe::measure::{CALLS, POOL, WALL};
 use rsprobe::units::{share, time};
 use rsprobe::Param;
 
@@ -85,7 +86,7 @@ pub fn fits(runs: &[Run], by: &str) -> Result<Fits> {
         };
         let last = vs[vs.len() - 1];
         let time = "time";
-        let mut ms = vec![time, "calls"];
+        let mut ms = vec![time, CALLS];
         ms.extend(exact.iter().filter(|m| last.has(m)));
         for (m, c, e, q, res) in node_fits(&n, &vs, &ms) {
             rows.push((p.clone(), m, c, e, q, res));
@@ -156,7 +157,7 @@ pub fn by_measure(runs: &[Run], unit: &str) -> ByMeasure {
             continue;
         }
         let time = "time";
-        let mut ms = vec![time, "calls"];
+        let mut ms = vec![time, CALLS];
         ms.extend(other.iter().filter(|m| vs.iter().any(|v| v.has(m))));
         for (m, c, e, q, res) in node_fits(&x, &vs, &ms) {
             out.rows.push((p.clone(), m, x.len(), c, e, q, res));
@@ -192,22 +193,22 @@ pub fn threads(runs: &[Run], by: &str) -> Result<Threads> {
     let mut rows = Vec::new();
     for p in preorder(&base.keys) {
         let b = &base.get(&p).cloned().unwrap_or_default();
-        if b.get("wall") <= 0.0 {
+        if b.get(WALL) <= 0.0 {
             continue;
         }
         for (t, nodes) in &pts[1..] {
             let Some(v) = nodes
                 .get(&p)
-                .filter(|v| !v.0.is_empty() && v.get("wall") > 0.0)
+                .filter(|v| !v.0.is_empty() && v.get(WALL) > 0.0)
             else {
                 continue;
             };
-            let s = b.get("wall") / v.get("wall");
-            let wait = (v.get("pool") > 0.0).then(|| 1.0 - v.get("pool") / (t * v.get("wall")));
+            let s = b.get(WALL) / v.get(WALL);
+            let wait = (v.get(POOL) > 0.0).then(|| 1.0 - v.get(POOL) / (t * v.get(WALL)));
             rows.push((
                 p.clone(),
                 *t,
-                v.get("wall"),
+                v.get(WALL),
                 s,
                 s * t0 / t,
                 karp_flatt(s, t / t0),
@@ -277,7 +278,7 @@ pub fn text_threads(runs: &[Run], by: &str) -> Result<String> {
         ),
         format!(
             "  {:<32} {by:>7} {:>10} {:>8} {:>10} {:>9} {:>7}",
-            "node", "wall", "speedup", "efficiency", "serial", "wait"
+            "node", WALL, "speedup", "efficiency", "serial", "wait"
         ),
     ];
     for (p, n, wall, s, e, f, wait) in &t.rows {
