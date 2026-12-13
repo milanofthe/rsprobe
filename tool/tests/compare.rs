@@ -3,9 +3,19 @@
 //! interval, its rate of false alarms on sets from one distribution and its
 //! power against a stated shift, with bounds from the theory of the
 //! signed-rank interval.
+//!
+//! The simulated sets are n rounds of A and B as `ab` writes them: both runs
+//! of round k share a factor of the round, a drift of 100 percent over the
+//! rounds times a random walk of 5 percent per round, and each run has its
+//! own noise. The noise of the false alarms is a skewed part (exponential,
+//! 20 percent mean), an outlier (one run in ten 50 percent slower) and a
+//! lognormal part of 5 percent.
 
 mod common;
 
+use common::constants::{
+    SHIFT, SHIFT_NOISE, SHIFT_PAIRS, SHIFT_POWER, SIGNED_RANK, STANDARD_ERRORS,
+};
 use common::{Gauss, Hand};
 use rsprobe_tool::compare::{compare, text, Comparison};
 use rsprobe_tool::constants::{GATE, MIN_EFFECT, MIN_ROUNDS};
@@ -218,34 +228,22 @@ fn pairs_are_rounds_where_the_record_names_agree() {
     assert_eq!(verdict(&c, "work", "wall"), "slower");
 }
 
-/// The coverage of the signed-rank interval at the smallest numbers of
-/// pairs, from the counts of the 2^n sign patterns by rank sum: at 5 pairs
-/// the widest interval, which misses only where all 5 signs agree (2 of
-/// 32); at 7 pairs C = 3, the 3 of 128 patterns with a rank sum of at most 2
-/// on each side; at 10 pairs C = 9, the 25 of 1024 patterns with a rank sum
-/// of at most 8.
 #[test]
 fn coverage_named_is_that_of_the_signed_rank_interval() {
-    assert_eq!(signed_rank(5), (1, 1.0 - 2.0 / 32.0));
-    assert_eq!(signed_rank(7), (3, 1.0 - 6.0 / 128.0));
-    assert_eq!(signed_rank(10), (9, 1.0 - 50.0 / 1024.0));
+    for (n, c, coverage) in SIGNED_RANK {
+        assert_eq!(signed_rank(n), (c, coverage));
+    }
     let c = compare(&set(0.0, 0.01, 1), &set(0.0, 0.01, 2), &GATE);
     assert!(text(&c).contains("95.12% Wilcoxon signed-rank interval"));
 }
 
-/// Draws of the noise of one run: a skewed part (exponential), an outlier
-/// (one run in ten 50 percent slower) and a lognormal part.
-fn run_noise(g: &mut Gauss) -> f64 {
+fn skewed_with_outliers(g: &mut Gauss) -> f64 {
     let skew = 1.0 + 0.2 * -(1.0 - g.0.uniform()).ln();
     let outlier = if g.0.uniform() < 0.1 { 1.5 } else { 1.0 };
     skew * outlier * g.draw(0.0, 0.05).exp()
 }
 
-/// The records of n rounds of A and B as `ab` writes them, `{k:04}.json`:
-/// both runs of round k share a factor of the round, a drift of 100 percent
-/// over the rounds and a random walk of 5 percent per round; each run has
-/// its own noise, `noise` of it; B takes 1 + shift times as long.
-fn rounds(n: usize, shift: f64, noise: fn(&mut Gauss) -> f64, g: &mut Gauss) -> [Vec<Run>; 2] {
+fn rounds(n: usize, shift: f64, noise: &dyn Fn(&mut Gauss) -> f64, g: &mut Gauss) -> [Vec<Run>; 2] {
     let mut walk = 0.0;
     let mut sets = [Vec::new(), Vec::new()];
     for k in 0..n {
@@ -264,49 +262,42 @@ fn rounds(n: usize, shift: f64, noise: fn(&mut Gauss) -> f64, g: &mut Gauss) -> 
     sets
 }
 
-/// Sets of A and B from one distribution, under skewed noise with outliers
-/// and drift, give a slower or faster verdict at most at the rate the
-/// interval names, 1 - coverage: 2/32 at 5 pairs, 6/128 at 7 and 50/1024 at
-/// 10 (the threshold MIN_EFFECT only lowers it). Over 2000 comparisons the
-/// bound allows three standard errors of the estimated rate.
+fn margin(p: f64, trials: usize) -> f64 {
+    STANDARD_ERRORS * (p * (1.0 - p) / trials as f64).sqrt()
+}
+
 #[test]
 fn false_alarms_on_one_distribution_stay_within_the_coverage() {
     const COMPARISONS: usize = 2000;
-    for (n, nominal) in [(5, 2.0 / 32.0), (7, 6.0 / 128.0), (10, 50.0 / 1024.0)] {
+    for (n, _, coverage) in SIGNED_RANK {
         let mut g = Gauss::new(n as u64);
         let mut alarms = 0;
         for _ in 0..COMPARISONS {
-            let [a, b] = rounds(n, 0.0, run_noise, &mut g);
+            let [a, b] = rounds(n, 0.0, &skewed_with_outliers, &mut g);
             let v = verdict(&compare(&a, &b, &GATE), "work", "wall");
             alarms += (v == "slower" || v == "faster") as usize;
         }
-        let rate = alarms as f64 / COMPARISONS as f64;
-        let bound = nominal + 3.0 * (nominal * (1.0 - nominal) / COMPARISONS as f64).sqrt();
+        let (rate, nominal) = (alarms as f64 / COMPARISONS as f64, 1.0 - coverage);
+        let bound = nominal + margin(nominal, COMPARISONS);
         assert!(rate <= bound, "{n} pairs: {rate} above {bound}");
     }
 }
 
-/// A 5 percent slowdown under 1 percent lognormal noise per run and the
-/// drift of [`rounds`] is found at 10 pairs with a power of at least 0.970:
-/// the drift cancels in the ratio of a pair, so d_i = ln 1.05 + 0.01 (z_b -
-/// z_a) with z normal, and where every d_i lies above ln(1 + MIN_EFFECT),
-/// every Walsh average and so the interval does. That happens with
-/// probability Phi((ln 1.05 - ln 1.01) / (0.01 sqrt 2))^10 = Phi(2.746)^10
-/// = 0.99698^10 = 0.970. Over 1000 comparisons the bound allows three
-/// standard errors.
 #[test]
 fn a_five_percent_slowdown_is_found_at_ten_pairs() {
     const COMPARISONS: usize = 1000;
-    const POWER: f64 = 0.970;
-    assert_eq!(MIN_EFFECT, 0.01, "the bound is derived for this threshold");
+    assert_eq!(
+        MIN_EFFECT, 0.01,
+        "SHIFT_POWER is derived for this threshold"
+    );
     let mut g = Gauss::new(1);
-    let lognormal = |g: &mut Gauss| g.draw(0.0, 0.01).exp();
+    let lognormal = |g: &mut Gauss| g.draw(0.0, SHIFT_NOISE).exp();
     let mut found = 0;
     for _ in 0..COMPARISONS {
-        let [a, b] = rounds(10, 0.05, lognormal, &mut g);
+        let [a, b] = rounds(SHIFT_PAIRS, SHIFT, &lognormal, &mut g);
         found += (verdict(&compare(&a, &b, &GATE), "work", "wall") == "slower") as usize;
     }
     let rate = found as f64 / COMPARISONS as f64;
-    let bound = POWER - 3.0 * (POWER * (1.0 - POWER) / COMPARISONS as f64).sqrt();
+    let bound = SHIFT_POWER - margin(SHIFT_POWER, COMPARISONS);
     assert!(rate >= bound, "{rate} below {bound}");
 }

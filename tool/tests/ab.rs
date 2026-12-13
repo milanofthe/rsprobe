@@ -64,7 +64,7 @@ fn one_table_across_cases() {
     std::fs::remove_dir_all(&out).unwrap();
 }
 
-fn fewer_rounds_than_a_verdict_needs_are_refused() {
+fn too_few_rounds() {
     let me = std::env::current_exe().unwrap();
     let me = me.to_str().unwrap();
     let rounds = (MIN_ROUNDS - 1).to_string();
@@ -123,10 +123,7 @@ fn main() {
     }
     for (name, test) in [
         ("one_table_across_cases", one_table_across_cases as fn()),
-        (
-            "fewer_rounds_than_a_verdict_needs_are_refused",
-            fewer_rounds_than_a_verdict_needs_are_refused,
-        ),
+        ("too_few_rounds", too_few_rounds),
         ("order_rotates", order_rotates),
         ("case_syntax", case_syntax),
     ] {
