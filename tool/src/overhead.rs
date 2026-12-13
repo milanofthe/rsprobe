@@ -20,9 +20,8 @@ pub fn mixed(v: &Values) -> bool {
 pub fn entered(nodes: &Nodes, kids: &[Vec<usize>]) -> Vec<bool> {
     let v = |i: usize, m: &str| nodes.vals[i].get(m);
     let timed = nodes.vals.iter().any(|x| x.get(TASKS) > 0.0);
-    let issued = |i: usize| {
-        v(i, WORKER_CALLS) == 0.0 && kids[i].iter().any(|&k| v(k, WORKER_CALLS) > 0.0)
-    };
+    let issued =
+        |i: usize| v(i, WORKER_CALLS) == 0.0 && kids[i].iter().any(|&k| v(k, WORKER_CALLS) > 0.0);
     let at = |i: usize| match timed {
         true => v(i, TASKS) > 0.0,
         false => issued(i),

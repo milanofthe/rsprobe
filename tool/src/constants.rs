@@ -2,27 +2,27 @@
 
 use rsprobe::measure::WALL;
 
-/// Bootstrap resamples per interval. Percentile intervals need on the order
-/// of a thousand (Efron and Tibshirani, An Introduction to the Bootstrap,
-/// ch. 13); 2000 keeps the Monte Carlo error of a 2.5 percent quantile at
-/// about a tenth of its spacing.
-pub const BOOTSTRAP: usize = 2000;
-
-/// Seed of the bootstrap, so that the same records give the same verdict.
-pub const SEED: u64 = 1;
-
-/// Two-sided confidence of the intervals.
+/// Two-sided coverage the interval of compare reaches where the pairs allow
+/// it. The signed-rank interval takes discrete coverages; it takes the
+/// smallest at least this one (95.1 percent at 10 pairs, 95.2 at 20), and
+/// at 5 pairs, where none reaches it, the widest, of 93.75 percent.
 pub const CONFIDENCE: f64 = 0.95;
 
-/// Smallest relative change reported as slower or faster. The default noise
-/// threshold of criterion; below it, rebuilding the same code moves timings
-/// by as much through code layout (Mytkowicz et al., ASPLOS 2009).
+/// The threshold of the verdict: a measure is slower where its interval
+/// lies above 1 + MIN_EFFECT, faster where it lies below 1 / (1 +
+/// MIN_EFFECT). The default noise threshold of criterion; below it,
+/// rebuilding the same code moves timings by as much through code layout
+/// (Mytkowicz et al., ASPLOS 2009), which a rerun of the same binary does
+/// not show.
 pub const MIN_EFFECT: f64 = 0.01;
 
-/// Fewest records per set for a verdict on a noisy measure: a median of two
-/// is their mean, and the bootstrap of fewer than three values has fewer
-/// than ten distinct resamples.
-pub const MIN_ROUNDS: usize = 3;
+/// Fewest pairs of records for a verdict on a noisy measure. The widest
+/// signed-rank interval of n pairs, from the smallest to the largest ratio,
+/// covers 1 - 2^(1-n): 75 percent at 3 pairs, 87.5 at 4 and 93.75 at 5, so
+/// that on A/A sets a verdict falls at most 6.25 percent of the time. Five
+/// is also the least number of repetitions that Kalibera and Jones
+/// (Rigorous benchmarking in reasonable time, ISMM 2013) recommend.
+pub const MIN_ROUNDS: usize = 5;
 
 /// Share of the run a node needs before its slowdown fails the gate: a
 /// slower node below 5 percent moves the run by less than its own timing

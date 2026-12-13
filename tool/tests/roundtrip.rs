@@ -110,12 +110,7 @@ fn report_of_the_workload() {
 #[test]
 fn compare_of_two_sizes() {
     let (a, b) = (set(1000, 2, 3), set(1500, 2, 3));
-    let c = compare(
-        &load_set(&[&a]).unwrap(),
-        &load_set(&[&b]).unwrap(),
-        None,
-        &GATE,
-    );
+    let c = compare(&load_set(&[&a]).unwrap(), &load_set(&[&b]).unwrap(), &GATE);
     let exact: Vec<_> = c
         .exact
         .iter()
@@ -219,8 +214,7 @@ fn ab_of_two_thread_counts() {
     let (code, text) = tool(&[
         "ab",
         "--rounds",
-        "3",
-        "--aa",
+        "5",
         "--out",
         out.to_str().unwrap(),
         "--",
@@ -233,9 +227,10 @@ fn ab_of_two_thread_counts() {
         "1",
     ]);
     assert!(code == 0 || code == 1, "{text}");
-    assert!(text.contains("round 3/3 aa"));
+    assert!(text.contains("round 5/5 b"));
+    assert!(text.contains("5 pairs by round"));
     assert!(text.contains("pairs/task                       calls        2 -> 1"));
-    assert_eq!(std::fs::read_dir(out.join("b")).unwrap().count(), 3);
+    assert_eq!(std::fs::read_dir(out.join("b")).unwrap().count(), 5);
 }
 
 #[test]

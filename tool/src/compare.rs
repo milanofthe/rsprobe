@@ -1,16 +1,16 @@
 //! `compare`: two sets of records, node by node and measure by measure.
 
-use crate::constants::{CONFIDENCE, GATE_SHARE, MIN_EFFECT, MIN_ROUNDS};
+use crate::constants::{GATE_SHARE, MIN_EFFECT, MIN_ROUNDS};
 use crate::fmt::{apart, g, interval, path, ratio};
 use crate::overhead::{corrected, share, Corrected};
 use crate::records::{preorder, union, Nodes, Path, Run};
-use crate::stats::{median, ratio_ci};
+use crate::stats::{median, paired_ratio, signed_rank};
 use rsprobe::measure::{BUSY, POOL, WALL};
 use rsprobe::units::{self, count, time};
 
-/// A noisy measure at a node: medians in A and B, B/A with its bootstrap
-/// interval (none with too few rounds), the verdict and the node's median
-/// share of the run in A.
+/// A noisy measure at a node: medians in A and B, B/A per pair with its
+/// interval (none with too few pairs or a pair without a positive value),
+/// the verdict and the node's median share of the run in A.
 #[derive(Clone, Debug)]
 pub struct Noisy {
     pub path: Path,
@@ -25,8 +25,10 @@ pub struct Noisy {
 /// The comparison of two sets: exact measures that differ between the sets
 /// (node, measure, A, B) and within a set (node, measure, set, values),
 /// nodes in one set only, the noisy measures, the nodes and measures failing
-/// the gate, the measures of the gate, the records per set and the source
-/// of the noise band.
+/// the gate, the measures of the gate, the records per set, the pairs, the
+/// coverage of the interval at that number of pairs and whether the pairs
+/// are rounds (the records have the same file names in both sets, as `ab`
+/// writes them).
 #[derive(Clone, Debug, Default)]
 pub struct Comparison {
     pub exact: Vec<(Path, &'static str, f64, f64)>,
@@ -36,7 +38,9 @@ pub struct Comparison {
     pub gate: Vec<(Path, &'static str)>,
     pub gated: Vec<String>,
     pub rounds: (usize, usize),
-    pub band: String,
+    pub pairs: usize,
+    pub coverage: f64,
+    pub by_round: bool,
 }
 
 fn series(set: &[Corrected], p: &Path, x: &str) -> Vec<f64> {
@@ -45,34 +49,29 @@ fn series(set: &[Corrected], p: &Path, x: &str) -> Vec<f64> {
         .collect()
 }
 
-fn band(aa: Option<(&[Corrected], &[Corrected])>, p: &Path, x: &str) -> f64 {
-    let floor = (1.0 + MIN_EFFECT).ln();
-    let Some((a, a2)) = aa else { return floor };
-    let (a, a2) = (series(a, p, x), series(a2, p, x));
-    let m = median(&a);
-    if a.len() < MIN_ROUNDS || a2.len() < MIN_ROUNDS || m <= 0.0 || m.is_nan() {
-        return floor;
-    }
-    let (_, lo, hi) = ratio_ci(&a, &a2);
-    let lo = if lo > 0.0 {
-        lo.ln().abs()
-    } else {
-        f64::INFINITY
-    };
-    floor.max(lo).max(hi.ln().abs())
+fn file_name(r: &Run) -> Option<&std::ffi::OsStr> {
+    std::path::Path::new(&r.file).file_name()
 }
 
-/// The comparison of record sets a and b, with aa a second set of a's build
-/// for the noise band. Noisy measures added by the program (`time!`) are
-/// compared as wall, busy and pool are; a slower verdict fails the gate only
-/// for the measures in `gate`. The share of a node is its `wall` over the
-/// run's wall time, any other measure over the run's thread time.
-pub fn compare(a: &[Run], b: &[Run], aa: Option<&[Run]>, gate: &[&str]) -> Comparison {
+/// The comparison of record sets a and b. Record i of A is paired with
+/// record i of B in name order, the first min(|A|, |B|) of each: `ab` writes
+/// round k of both arms under the same name, so that a pair is a round and
+/// what the round shares (drift, the state of the machine) cancels in the
+/// ratio. Sets from elsewhere are paired the same way; for records that are
+/// exchangeable within each set, any pairing gives the same coverage, and
+/// drift between the sets stays in the interval. Each noisy measure gets
+/// [`paired_ratio`] over the pairs and the verdict slower or faster where
+/// the interval lies beyond MIN_EFFECT. Noisy measures added by the program
+/// (`time!`) are compared as wall, busy and pool are; a slower verdict fails
+/// the gate only for the measures in `gate`. The share of a node is its
+/// `wall` over the run's wall time, any other measure over the run's thread
+/// time.
+pub fn compare(a: &[Run], b: &[Run], gate: &[&str]) -> Comparison {
     let (ca, cb): (Vec<_>, Vec<_>) = (
         a.iter().map(corrected).collect(),
         b.iter().map(corrected).collect(),
     );
-    let caa: Option<Vec<_>> = aa.map(|aa| aa.iter().map(corrected).collect());
+    let pairs = a.len().min(b.len());
     let exact = union(a.iter().chain(b), |r| r.kind("exact"));
     let mut noisy = union(a.iter().chain(b), |r| r.kind("noisy"));
     let timed = [WALL, BUSY, POOL];
@@ -86,9 +85,9 @@ pub fn compare(a: &[Run], b: &[Run], aa: Option<&[Run]>, gate: &[&str]) -> Compa
             .map(|m| m.1.to_string())
             .collect(),
         rounds: (a.len(), b.len()),
-        band: aa.map_or("bootstrap alone".into(), |aa| {
-            format!("A/A, {} records", aa.len())
-        }),
+        pairs,
+        coverage: signed_rank(pairs).1,
+        by_round: a.len() == b.len() && a.iter().zip(b).all(|(x, y)| file_name(x) == file_name(y)),
         ..Comparison::default()
     };
     for p in preorder(all.iter().flat_map(|n| &n.0.keys)) {
@@ -137,7 +136,7 @@ pub fn compare(a: &[Run], b: &[Run], aa: Option<&[Run]>, gate: &[&str]) -> Compa
                     .map(|(n, run)| share(&at(n), run, x))
                     .collect::<Vec<_>>(),
             );
-            let (path, measure, ratio, verdict) = (p.clone(), x, None, "too few rounds");
+            let (path, measure, ratio, verdict) = (p.clone(), x, None, "too few pairs");
             let mut row = Noisy {
                 path,
                 measure,
@@ -147,12 +146,14 @@ pub fn compare(a: &[Run], b: &[Run], aa: Option<&[Run]>, gate: &[&str]) -> Compa
                 verdict,
                 share,
             };
-            if va.len().min(vb.len()) >= MIN_ROUNDS {
-                let (r, lo, hi) = ratio_ci(&va, &vb);
-                let w = band(caa.as_deref().map(|aa| (&ca[..], aa)), &p, x);
+            let (va, vb) = (&va[..pairs], &vb[..pairs]);
+            if pairs >= MIN_ROUNDS && va.iter().chain(vb).any(|v| *v <= 0.0) {
+                row.verdict = "zero in a pair";
+            } else if pairs >= MIN_ROUNDS {
+                let (r, lo, hi) = paired_ratio(va, vb);
                 row.verdict = match () {
-                    _ if lo > w.exp() => "slower",
-                    _ if hi < (-w).exp() => "faster",
+                    _ if lo > 1.0 + MIN_EFFECT => "slower",
+                    _ if hi < 1.0 / (1.0 + MIN_EFFECT) => "faster",
                     _ => "within noise",
                 };
                 row.ratio = Some((r, lo, hi));
@@ -184,11 +185,14 @@ fn gate(c: &Comparison) -> String {
 pub fn text(c: &Comparison) -> String {
     let mut out = vec![
         format!(
-            "A {} records, B {} records; noise band from the {}, at least {}%.",
+            "A {} records, B {} records, {} pairs {}.",
             c.rounds.0,
             c.rounds.1,
-            c.band,
-            g(100.0 * MIN_EFFECT, 6)
+            c.pairs,
+            match c.by_round {
+                true => "by round (the same record names)",
+                false => "in name order (the record names differ, so a pair is not a round)",
+            }
         ),
         "exact measures, A -> B:".into(),
     ];
@@ -216,8 +220,8 @@ pub fn text(c: &Comparison) -> String {
         );
     }
     out.push(format!(
-        "noisy measures, median over records, B/A with its {}% bootstrap interval:",
-        g(100.0 * CONFIDENCE, 6)
+        "noisy measures, median over records; {}:",
+        method(c)
     ));
     out.push(format!(
         "  {:<32} {:<9} {:>10} {:>10} {:>7} {:>17} {:>7}  verdict",
@@ -241,9 +245,23 @@ pub fn text(c: &Comparison) -> String {
     out.join("\n")
 }
 
+fn method(c: &Comparison) -> String {
+    let interval = match c.pairs >= MIN_ROUNDS {
+        true => format!(
+            "{}% Wilcoxon signed-rank interval",
+            g(100.0 * c.coverage, 4)
+        ),
+        false => format!("Wilcoxon signed-rank interval from {MIN_ROUNDS} pairs on"),
+    };
+    format!(
+        "B/A per pair, Hodges-Lehmann estimate with its {interval}; slower or faster where the interval lies beyond {}%",
+        g(100.0 * MIN_EFFECT, 6)
+    )
+}
+
 fn rule(c: &Comparison) -> String {
     format!(
-        "gate rule: fails where a node of at least {}% of the run is slower beyond the band in {}; other measures get a verdict only, --gate MEASURE adds one",
+        "gate rule: fails where a node of at least {}% of the run is slower in {}; other measures get a verdict only, --gate MEASURE adds one",
         g(100.0 * GATE_SHARE, 6),
         c.gated.join(", ")
     )
@@ -254,8 +272,8 @@ fn rule(c: &Comparison) -> String {
 pub fn table(cases: &[(String, Comparison)]) -> String {
     let mut out = vec![
         format!(
-            "run wall time, median over records, B/A with its {}% bootstrap interval:",
-            g(100.0 * CONFIDENCE, 6)
+            "run wall time, median over records; {}:",
+            cases.first().map_or(String::new(), |c| method(&c.1))
         ),
         format!(
             "{:<16} {:>10} {:>10} {:>7} {:>17} {:<13} {:>5}  gate",
