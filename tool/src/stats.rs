@@ -1,5 +1,4 @@
-//! Sums, medians, the interval of paired ratios, the scaling fit and the
-//! serial fraction.
+//! Sums, medians, the interval of paired ratios and the scaling fit.
 
 use crate::constants::{CONFIDENCE, LOG_POWERS};
 
@@ -170,10 +169,4 @@ pub fn power_fit(n: &[f64], y: &[f64]) -> (f64, f64, i32, f64) {
 /// d log y / d log n of c n^p log^q(n) at n.
 pub fn local_exponent(p: f64, q: i32, n: f64) -> f64 {
     p + q as f64 / n.ln()
-}
-
-/// The serial fraction e = (1/S - 1/p) / (1 - 1/p) of a speedup S on p
-/// times the base thread count (Karp and Flatt, CACM 1990).
-pub fn karp_flatt(speedup: f64, p: f64) -> f64 {
-    (1.0 / speedup - 1.0 / p) / (1.0 - 1.0 / p)
 }

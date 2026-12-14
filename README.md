@@ -210,7 +210,7 @@ round 10/10 b  2.61 ms
 records in /tmp/rsprobe-ab-x1y2
 ```
 
-`scale RECORD... --by PARAM`: records over a numeric run parameter, rounds of one value reduced to their median. Per node a least-squares fit of `c n^p log^q(n)` (q in 0, 1) in log space to the time (`wall + busy`), the calls and each exact measure, with the residual; the scopes whose local exponent at the largest n departs by more than 0.1 from that of the node with the largest self time are named. Fewer than three values are refused. With `--threads` the parameter is a thread count: speedup, efficiency and Karp-Flatt serial fraction of `wall` per node, and at a node with tasks the waiting share `1 - pool / (threads wall)`.
+`scale RECORD... --by PARAM`: records over a numeric run parameter, rounds of one value reduced to their median. Per node a least-squares fit of `c n^p log^q(n)` (q in 0, 1) in log space to the time (`wall + busy`), the calls and each exact measure, with the residual; the scopes whose local exponent at the largest n departs by more than 0.1 from that of the node with the largest self time are named. Fewer than three values are refused. With `--threads` the parameter is a thread count that includes the calling thread: speedup and efficiency of `wall` per node, and where tasks ran in the node's subtree the split of the lost time after Acar, Chargueraud and Rainey (arXiv:1709.03767). The work of a node is its `wall` plus the `pool` of its subtree, and with t threads `t wall` is the work at the base count plus the idle time, in which no thread ran work of the node, plus the inflation, by which its work grew over the base. Both are printed as shares of `t wall`, and at a base of one thread they add up to one minus the efficiency. Idle time calls for more parallelism or a smaller grain, and inflation calls for locality or less memory traffic. A task that waits inside itself, on a join or on another task, counts the wait as work, so that the wait appears as inflation.
 
 `scale RECORD... --by-measure NAME`: for runs that differ in kind (other circuits, other matrices), per node the same fit of its time and its other measures against its own measure NAME (ops, nonzeros), one point per record that has NAME at the node; nodes without it or with fewer than three values are listed as skipped. A node whose time has a residual above 0.25 is named: there NAME is not the unit of its work.
 
@@ -245,9 +245,13 @@ pairs: the instance on thread 0 at 231 us, elapsed 12.0 ms; its chain to depth 2
   pairs/task                       differences           1 n^2.00               0.000
 dominant: pairs/task, local exponent 2.01 at n = 16000 (largest self time); departing by more than 0.1: assemble (1.03), sort (0.97), solve (0.89), solve/iteration (0.92)
 
-  node                             threads       wall  speedup efficiency    serial    wait
-  pairs                                  4    12.1 ms     3.56     88.9 %     0.042   1.7 %
-  pairs                                  8    9.78 ms     4.39     54.9 %     0.117  27.0 %
+15 records over threads, base 1; wall time corrected, median over records.
+  node                             threads       wall  speedup efficiency    idle inflation
+  analyze/ordering                       4     485 ms     2.37     59.4 %  27.1 %    13.6 %
+  analyze/ordering                      12     372 ms     3.09     25.8 %  67.4 %     6.8 %
+  factor/tree                            4     370 ms     3.04     76.1 %   4.7 %    19.2 %
+  factor/tree                           12     205 ms     5.49     45.8 %  17.1 %    37.1 %
+threads counts the calling thread. At a node with tasks in its subtree, the work is wall plus the pool of the subtree, and threads x wall is the work at 1 plus idle plus inflation. Idle is the share of threads x wall in which no thread ran work of the node, and inflation is the share by which the work grew over that at 1. A task that waits inside itself counts the wait as work.
 ```
 
 ## License
