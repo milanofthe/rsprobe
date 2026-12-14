@@ -1,4 +1,4 @@
-//! Nanoseconds per clock read, per scope, per `add!`, per message, per
+//! Nanoseconds per clock read, per scope, per `add!` and `time!`, per message, per
 //! `progress!`, per task on a pool's threads and per allocation and free with
 //! and without the counting allocator, the median of rounds, next to the
 //! calibration constants of a context.
@@ -131,6 +131,9 @@ fn median_alloc_free_ns() -> f64 {
 
 fn main() {
     println!("{:<48} {:>8}", "case", "ns");
+    // The first read starts the calibration of the clock, which ends during
+    // the warm-up.
+    now();
     let _warm_up = median_ns_per_call(1, |_| alloc_free(&System, 16));
     for size in [16, 65536] {
         row(
@@ -220,6 +223,14 @@ fn main() {
     }
     row("scope, on, nested 4 deep", median_ns_per_call(4, nested));
     row("add!, on", median_ns_per_call(1, |i| add!("n", i)));
+    row("time!, on", median_ns_per_call(1, |i| time!("t", i)));
+    row(
+        "time!, on, of two reads of now()",
+        median_ns_per_call(1, |_| {
+            let t = now();
+            time!("t", now() - t);
+        }),
+    );
     row("max!, on, rising", median_ns_per_call(1, |i| max!("m", i)));
     row(
         "message, below the threshold",
