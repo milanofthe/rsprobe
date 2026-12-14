@@ -55,3 +55,15 @@ pub const SHIFT_POWER: f64 = 0.970;
 /// bound: with three, a correct method fails a bound for 0.13 percent of
 /// the seeds.
 pub const STANDARD_ERRORS: f64 = 3.0;
+
+/// The Mann-Whitney interval of the crossover as (m, k, C, coverage), from
+/// the counts of U over the C(m + k, m) assignments: at 4 and 4 rounds U = 0
+/// in 1 of 70, so C = 1 covers 1 - 2/70, and U <= 1 in 2 of 70 is already
+/// above 2.5 percent; at 5 and 5, U <= 2 in 4 of 252 (U = 0, 1, 2 in 1, 1
+/// and 2) and U <= 3 in 7, so C = 3 covers 1 - 8/252; at 3 and 4, U = 0 in
+/// 1 of 35, so the widest interval covers 1 - 2/35, below 95 percent.
+pub const MANN_WHITNEY: [(usize, usize, usize, f64); 3] = [
+    (4, 4, 1, 1.0 - 2.0 / 70.0),
+    (5, 5, 3, 1.0 - 8.0 / 252.0),
+    (3, 4, 1, 1.0 - 2.0 / 35.0),
+];

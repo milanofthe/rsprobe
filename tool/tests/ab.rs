@@ -4,8 +4,8 @@
 
 mod common;
 
-use rsprobe_tool::ab::{case, schedule};
-use rsprobe_tool::constants::MIN_ROUNDS;
+use rsprobe_tool::ab::{case, order as order_of, schedule, POSITION};
+use rsprobe_tool::constants::SCREEN_ROUNDS;
 use std::process::Command;
 
 fn fake(args: &[String]) {
@@ -26,7 +26,7 @@ fn one_table_across_cases() {
         .args([
             "ab",
             "--rounds",
-            "5",
+            "12",
             "--out",
             out.to_str().unwrap(),
             "--case",
@@ -39,7 +39,11 @@ fn one_table_across_cases() {
         .unwrap();
     let text = String::from_utf8(run.stdout).unwrap();
     assert_eq!(run.status.code(), Some(1), "{text}");
-    assert!(text.contains("round 5/5 large b"));
+    assert!(text.contains("round 12/12 large b"));
+    assert!(
+        text.contains("so ab runs on to 12 rounds"),
+        "B is slower in every round of the screen"
+    );
     let lines: Vec<&str> = text.lines().collect();
     let at = lines.iter().position(|l| l.starts_with("case")).unwrap();
     let rows: Vec<Vec<&str>> = lines[at + 1..lines.len() - 1]
@@ -58,16 +62,39 @@ fn one_table_across_cases() {
         "{b_takes_twice_a}"
     );
     for r in &rows {
-        assert_eq!(r[8..], ["slower", "0", "fails", "on", "(run)", "wall"]);
+        assert_eq!(
+            r[8..],
+            ["slower", "0", "fails", "(p", "0.001082)", "at", "(run)"],
+            "both cases are slower in every round, the smallest p-value of 6 and 6 rounds"
+        );
     }
-    assert_eq!(std::fs::read_dir(out.join("large/b")).unwrap().count(), 5);
+    let positions = |arm: &str| std::fs::read_to_string(out.join("large").join(arm).join(POSITION));
+    let (a, b) = (positions("a").unwrap(), positions("b").unwrap());
+    let first: Vec<bool> = a.lines().map(|l| l == "1").collect();
+    let order = text.lines().filter(|l| l.contains(" order "));
+    assert_eq!(
+        first,
+        order.map(|l| l.ends_with("order a b")).collect::<Vec<_>>(),
+        "the positions are those printed per round"
+    );
+    assert!(a.lines().zip(b.lines()).all(|(x, y)| x != y));
+    assert_eq!(
+        order_of(&out.join("large/a"), &out.join("large/b")).unwrap(),
+        Some(first)
+    );
+    let records = |d: &str| std::fs::read_dir(out.join(d)).unwrap().count();
+    assert_eq!(
+        records("large/b"),
+        12 + 1,
+        "twelve records and the positions"
+    );
     std::fs::remove_dir_all(&out).unwrap();
 }
 
 fn too_few_rounds() {
     let me = std::env::current_exe().unwrap();
     let me = me.to_str().unwrap();
-    let rounds = (MIN_ROUNDS - 1).to_string();
+    let rounds = (SCREEN_ROUNDS - 1).to_string();
     let run = Command::new(env!("CARGO_BIN_EXE_rsprobe"))
         .args(["ab", "--rounds", &rounds, "--", me, "fake", "1", "1"])
         .args(["::", me, "fake", "2", "1"])
