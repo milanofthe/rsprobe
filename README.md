@@ -165,25 +165,24 @@ let c = rsprobe_tool::compare::compare(&before, &runs, &["wall"]);
 A record of schema 2 has no split by kind of thread: its `busy` includes the spans of handle guards, so `wall + busy` counts a section twice; the tool reads it, takes `worker_calls` as `calls` where `wall` is 0, and says so in the report's first line. Over several records each noisy value is their median with the range `[min..max]`, an exact one is shown once where the records agree and as its range where not, a `max!` one is the largest; `--sum` shows the sums instead. `--ratio A/B` adds measure A over measure B per node (`width/sections`, a predicted time over `wall`); repeatable. The warnings the records collected follow the tree, with their count and node. Sibling scopes are matched by module and name. `--folded` writes folded stacks for a flame graph, weighted by self time. `--threads [NODE]` lists, for records taken with `record_threads()`, each thread's values at a node (`pairs`) or at every node, with its worker time (`busy + pool`) over the mean of the threads at that node:
 
 ```
-1.json: 5 threads, recorded values (scope cost not subtracted)
+1.json: 4 threads, recorded values (scope cost not subtracted)
 node    thread via        calls      wall      busy      pool      load  measures
-  pairs      0 context        1   1.00 ms                                chunk max 500, join 932 us
-             1 handle                                  878 us     0.986
-             2 handle                                  893 us     1.003
-             3 handle                                  895 us     1.006
-             4 handle                                  895 us     1.005
+  pairs      0 context        1   1.11 ms                                chunk max 500, join 81.0 us
+             1 handle                                  888 us     1.000
+             2 handle                                  886 us     0.998
+             3 handle                                  890 us     1.002
 ```
 
 ```
-run: wall 1.05 ms, thread time 4.61 ms, scope cost 0.027 %
+run: wall 1.18 ms, thread time 3.85 ms, scope cost 0.026 %
 node             calls      wall      busy      pool      self   share   measures
-(run)                    1.05 ms                       5.18 us  22.8 %
-  assemble           1   6.45 us                       6.45 us  0.14 %   2,000 nonzeros, 3.23 ns each
-  sort               1   28.4 us                       28.4 us  0.61 %
-  solve              1   9.23 us                        377 ns   0.2 %
-    iteration        5   8.85 us                       8.85 us  0.19 %   5 iterations, 1.77 us each
-  pairs              1   1.00 ms             3.56 ms   1.00 ms  21.7 %   3.55 workers, chunk max 500, join 932 us (92.9 %)
-    task             4             3.55 ms             3.55 ms  76.9 %   4.00 M differences, 0.89 ns each
+(run)                    1.18 ms                       2.67 us  30.8 %
+  assemble           1   11.8 us                       11.8 us  0.31 %   2,000 nonzeros, 5.92 ns each
+  sort               1   50.2 us                       50.2 us   1.3 %
+  solve              1   9.63 us                        525 ns  0.25 %
+    iteration        5   9.10 us                       9.10 us  0.24 %   5 iterations, 1.82 us each
+  pairs              1   1.11 ms             2.66 ms    226 us  28.8 %   2.40 workers, chunk max 500, join 81.0 us (7.3 %)
+    task             4    885 us   2.66 ms             3.54 ms  92.1 %   4.00 M differences, 0.89 ns each
 ```
 
 `compare A B`: exact measures first, every difference between the sets and within a set; then per node and noisy measure (`wall`, `busy`, `pool` and those added with `time!`) the medians of A and B and the ratio B/A per pair of records. Record i of A is paired with record i of B in name order. `ab` writes round k of both arms under the same name, so a pair is a round, and what the round shares (a drift, the state of the machine) cancels in its ratio; the first line says whether the pairs are rounds. Sets from elsewhere are paired the same way, which keeps the coverage where the records of each set are exchangeable, but drift between the sets then stays in the interval. The ratio is the Hodges-Lehmann estimate with the interval of the Wilcoxon signed-rank test, whose coverage holds for any noise that both runs of a pair share in distribution, skewed or with outliers. Its coverage is the smallest one of at least 95 percent, or 93.75 percent at 5 pairs, where the widest interval falls short of 95; the output names it. A measure is slower where the interval lies above 1.01 and faster where it lies below 1/1.01. Fewer than 5 pairs give no verdict. Exit code 1 when the `wall` of a node of at least 5 percent of the run's wall time is slower; `busy`, `pool` and the `time!` measures get a verdict, with their share of the run's thread time, but do not fail the gate (they also grow where a worker waits), `--gate MEASURE` adds one, repeatable. The footer states the rule.
@@ -191,13 +190,16 @@ node             calls      wall      busy      pool      self   share   measure
 ```
 A 10 records, B 10 records, 10 pairs by round (the same record names).
 exact measures, A -> B:
+  pairs                            tasks        3 -> 1
   pairs/task                       calls        4 -> 2
+  pairs/task                       worker_calls 3 -> 1
 noisy measures, median over records; B/A per pair, Hodges-Lehmann estimate with its 95.12% Wilcoxon signed-rank interval; slower or faster where the interval lies beyond 1%:
   node                                                A          B     B/A          interval   share  verdict
-  sort                             wall         47.5 us    36.8 us   0.966    [0.643, 1.277]   5.2 %  within noise
-  pairs                            wall          912 us    1.39 ms   1.569    [1.342, 2.384]  92.9 %  slower
-  pairs                            pool         2.21 ms    2.22 ms   1.012    [0.886, 1.133]  70.4 %  within noise
-gate: fails on (run) wall, pairs wall
+  sort                             wall         48.4 us    49.1 us   1.019    [0.971, 1.055]   4.2 %  within noise
+  pairs                            wall         1.08 ms    1.90 ms   1.754    [1.741, 1.766]  93.7 %  slower
+  pairs                            pool         2.66 ms    1.77 ms   0.668    [0.664, 0.671]  69.8 %  faster
+  pairs                            join         72.0 us    75.8 us   1.031    [0.845, 1.266]   1.9 %  within noise
+gate: fails on (run) wall, pairs wall, pairs/task wall
 gate rule: fails where a node of at least 5% of the run is slower in wall; other measures get a verdict only, --gate MEASURE adds one
 ```
 
@@ -217,7 +219,7 @@ records in /tmp/rsprobe-ab-x1y2
 ```
 10 records, per node against its own differences: c x^p log^q(x) by least squares in log space over the records that have it, residual the rms of ln y.
   node                             measure      points          c model             residual
-  pairs/task                       time             10     0.0537 x^0.99 log x         0.025
+  pairs/task                       time             10      0.136 x^0.94 log x         0.001
   pairs/task                       calls            10          4 x^0.00               0.000
 skipped: without differences (run), assemble, sort, solve, solve/iteration, pairs; fewer than 3 values none
 time not following differences, residual above 0.25: none
@@ -226,31 +228,30 @@ time not following differences, residual above 0.25: none
 `critical TRACE [--node PATH] [--depth N]`: the chain of spans that bounds a scope instance's elapsed time, from a trace (`ctx.trace()` of a context built with `.stream()`), for a phase whose children run on a pool. For the longest instance of PATH (default: of each top-level scope), from its end back: the span of a child scope inside it, on any thread, that ends last at or before the current time joins the chain, and the walk continues from its start; time between chain elements is a gap (waiting or unrecorded). Each element with spans inside it is followed the same way, to depth N (default 2). Per element its start, duration, thread and share of the enclosing element's time, then per node the time on the chain, a gap counted to the element it lies in. Child spans are matched to the instance by node and time.
 
 ```
-pairs: the instance on thread 0 at 231 us, elapsed 12.0 ms; its chain to depth 2, share of the enclosing element's time:
+pairs: the instance on thread 0 at 147 us, elapsed 4.03 ms; its chain to depth 2, share of the enclosing element's time:
   element                                  start      time   share thread
-  (gap)                                     0 ns   35.7 us   0.3 %
-  task                                   35.7 us   12.0 ms  99.6 %      2
-  (gap)                                  12.0 ms   11.2 us 0.094 %
+  (gap)                                     0 ns    192 us   4.8 %
+  task                                    192 us   3.81 ms  94.6 %      3
+  (gap)                                  4.00 ms   27.5 us  0.68 %
   per node over the chain (a gap counts to the element it lies in):
-  pairs/task                                       12.0 ms  99.6 %
-  pairs                                            47.0 us  0.39 %
+  pairs/task                                       3.81 ms  94.6 %
+  pairs                                             219 us   5.4 %
 ```
 
 ```
 15 records over n = 1000 2000 4000 8000 16000: 5 points per fit, c n^p log^q(n) by least squares in log space, residual the rms of ln y.
   node                             measure               c model             residual
-  sort                             time                4.8 n^0.87 log n         0.238
-  solve/iteration                  time               7.14 n^0.92               0.032
-  pairs/task                       time              0.692 n^2.01               0.021
+  sort                             time               6.65 n^0.90 log n         0.071
+  solve/iteration                  time               5.08 n^0.99               0.005
+  pairs/task                       time              0.267 n^1.89 log n         0.002
   pairs/task                       differences           1 n^2.00               0.000
-dominant: pairs/task, local exponent 2.01 at n = 16000 (largest self time); departing by more than 0.1: assemble (1.03), sort (0.97), solve (0.89), solve/iteration (0.92)
+dominant: pairs/task, local exponent 1.99 at n = 16000 (largest self time); departing by more than 0.1: assemble (0.97), sort (1.01), solve (0.95), solve/iteration (0.99), pairs (1.81)
 
-15 records over threads, base 1; wall time corrected, median over records.
+12 records over threads, base 1; wall time corrected, median over records.
   node                             threads       wall  speedup efficiency    idle inflation
-  analyze/ordering                       4     485 ms     2.37     59.4 %  27.1 %    13.6 %
-  analyze/ordering                      12     372 ms     3.09     25.8 %  67.4 %     6.8 %
-  factor/tree                            4     370 ms     3.04     76.1 %   4.7 %    19.2 %
-  factor/tree                           12     205 ms     5.49     45.8 %  17.1 %    37.1 %
+  pairs                                  2    7.28 ms     1.96     97.8 %   1.0 %     1.2 %
+  pairs                                  4    3.78 ms     3.76     94.0 %   4.3 %     1.7 %
+  pairs                                  8    2.18 ms     6.53     81.7 %  15.8 %     2.5 %
 threads counts the calling thread. At a node with tasks in its subtree, the work is wall plus the pool of the subtree, and threads x wall is the work at 1 plus idle plus inflation. Idle is the share of threads x wall in which no thread ran work of the node, and inflation is the share by which the work grew over that at 1. A task that waits inside itself counts the wait as work.
 ```
 

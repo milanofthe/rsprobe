@@ -93,10 +93,11 @@ fn report_of_the_workload() {
     let (pairs, task) = (&at("pairs").v, &at("pairs/task").v);
     assert_eq!(
         (pairs.get("busy"), pairs.get("tasks")),
-        (0.0, 6.0),
-        "summed over 3 records of 2 tasks each, all on workers"
+        (0.0, 3.0),
+        "summed over 3 records of 2 chunks each, one on the calling thread"
     );
-    assert_eq!((task.get("wall"), task.get("worker_calls")), (0.0, 6.0));
+    assert_eq!((task.get("calls"), task.get("worker_calls")), (6.0, 3.0));
+    assert!(task.get("wall") > 0.0);
     assert!(at("pairs")
         .ratios
         .iter()
@@ -152,6 +153,12 @@ fn scale_over_size_and_threads() {
     let (code, out) = tool(&args);
     assert!(code == 0 && out.contains("3 points per fit"));
     let (one, two) = (set(1000, 1, 3), set(1000, 2, 3));
+    let runs = load_set(&[&one, &two]).unwrap();
+    let rows = scale::threads(&runs, "threads").unwrap().rows;
+    let (_, _, _, _, e, split) = rows.iter().find(|r| path(&r.0) == "pairs").unwrap();
+    let (idle, inflation) = split.unwrap();
+    assert!((0.0..=1.0).contains(&idle) && inflation <= 1.0);
+    assert!(close(idle + inflation, 1.0 - e, ROUND_OFF));
     let (code, out) = tool(&["scale", "--by", "threads", "--threads", &one, &two]);
     assert!(code == 0 && out.contains("pairs"));
 }
@@ -181,10 +188,6 @@ fn critical_path_of_the_pairs() {
                 .windows(2)
                 .all(|w| w[0].start + w[0].dur <= w[1].start),
         "the tasks of the chain follow one another"
-    );
-    assert!(
-        tasks.iter().all(|t| t.tid != Some(0)),
-        "the tasks of the chain ran on workers"
     );
     let elapsed = c.instance.end - c.instance.start;
     assert_eq!(
@@ -244,17 +247,18 @@ fn threads_and_max() {
     let ts = runs[0].per_thread();
     assert_eq!(
         ts.iter().map(|t| t.0.handle).collect::<Vec<_>>(),
-        [false, true, true, true]
+        [false, true, true]
     );
     let task = vec![("pairs", "workload"), ("task", "workload")];
-    let mut d: Vec<f64> = ts[1..]
+    let mut d: Vec<f64> = ts
         .iter()
         .map(|t| t.1.get(&task).unwrap().get("differences"))
         .collect();
     d.sort_by(f64::total_cmp);
     assert_eq!(d, [332000.0, 334000.0, 334000.0]);
     let (code, out) = tool(&["report", "--threads", "pairs/task", &dir]);
-    assert_eq!((code, out.matches(" handle ").count()), (0, 9));
+    assert_eq!((code, out.matches(" handle ").count()), (0, 6));
+    assert_eq!(out.matches(" context ").count(), 3);
     let (_, out) = tool(&["report", &dir]);
     for part in [
         "3 records, median over records.",

@@ -2,6 +2,8 @@
 //! its record to the file named by `RSPROBE_RECORD`, else to stdout, and with
 //! `RSPROBE_TRACE` set its stream as a trace to that file; the tool's
 //! round-trip tests read both, the record with each thread's values.
+//! THREADS counts the calling thread, which runs the first chunk of `pairs`
+//! itself while THREADS - 1 spawned threads run the others.
 //!
 //!     cargo run --example workload --features on -- N THREADS
 
@@ -39,22 +41,21 @@ fn pairs(v: &[f64], threads: usize) -> f64 {
     let h = current();
     let chunk = v.len().div_ceil(threads);
     max!("chunk", chunk);
+    let task = move |c: &[f64]| {
+        let _g = h.enter();
+        let _t = scope!("task");
+        add!("differences", c.len() * v.len());
+        c.iter()
+            .map(|a| v.iter().map(|b| (a - b).abs()).sum::<f64>())
+            .sum::<f64>()
+    };
+    let mut chunks = v.chunks(chunk);
+    let own = chunks.next().unwrap_or_default();
     std::thread::scope(|s| {
-        let tasks: Vec<_> = v
-            .chunks(chunk)
-            .map(|c| {
-                s.spawn(move || {
-                    let _g = h.enter();
-                    let _t = scope!("task");
-                    add!("differences", c.len() * v.len());
-                    c.iter()
-                        .map(|a| v.iter().map(|b| (a - b).abs()).sum::<f64>())
-                        .sum::<f64>()
-                })
-            })
-            .collect();
+        let spawned: Vec<_> = chunks.map(|c| s.spawn(move || task(c))).collect();
+        let sum = task(own);
         let t = now();
-        let sum = tasks.into_iter().map(|t| t.join().unwrap()).sum();
+        let sum = sum + spawned.into_iter().map(|t| t.join().unwrap()).sum::<f64>();
         time!("join", now() - t);
         sum
     })
