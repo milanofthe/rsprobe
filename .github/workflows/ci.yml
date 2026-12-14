@@ -3,26 +3,21 @@ on:
   pull_request:
 jobs:
   rust:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, falllow, cpu-8, mem-8]
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: milanofthe/negentropy@v1.20.0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - run: rustup target add wasm32-unknown-unknown
       - run: sh scripts/ci.sh
   miri:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, falllow, cpu-2, mem-4]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: miri, rust-src
-      - run: cargo miri test --features on --test hold
+      - run: rustup toolchain install nightly --profile minimal --component miri,rust-src
+      - run: cargo +nightly miri test --features on --test hold
         env:
           MIRIFLAGS: -Zmiri-ignore-leaks
+          RUSTC_WRAPPER: ""
