@@ -5,16 +5,19 @@
 //! `std::time::Instant`. A target without a clock and without a host clock
 //! (wasm32) reads zero, so nothing that times traps there.
 //!
-//! The counter is calibrated against `Instant` without a wait. A calibration
-//! point is the time at which `Instant` changes to a new value, located
-//! between two reads of the counter, which holds whatever the resolution of
-//! `Instant` (100 ns under Windows); of `PAIRED_READS` such points the
+//! The counter is calibrated without a wait against a system clock that NTP
+//! does not slew: `CLOCK_MONOTONIC_RAW` under Linux, where `Instant` reads
+//! `CLOCK_MONOTONIC`, whose rate NTP adjusts by up to 500 ppm (adjtimex(2)),
+//! and `Instant` under Windows, which reads `QueryPerformanceCounter`. A
+//! calibration point is the time at which that clock changes to a new value,
+//! located between two reads of the counter, which holds whatever its
+//! resolution (100 ns under Windows); of `PAIRED_READS` such points the
 //! narrowest counts, and half its width is its error. Reads return `Instant`
 //! until the counter has advanced so far since the first point that the
 //! errors of that point and of a second one are `CLOCK_ERROR` of the interval
-//! between them. From the second point on, reads return the counter scaled by
-//! the rate between the points (in units of 2^-`SHIFT` ns per tick),
-//! continuing from the time of the second point.
+//! between them. From then on, reads return the counter scaled by the rate
+//! between the points (in units of 2^-`SHIFT` ns per tick), continuing from
+//! the time of `Instant` at the switch.
 //!
 //! The counter is the time-stamp counter of x86-64 under Linux and Windows,
 //! read after every earlier instruction has completed (`lfence; rdtsc`, as
@@ -109,7 +112,8 @@ fn change(reference: impl Fn() -> u64, clock: impl Fn() -> u64) -> Pair {
 }
 
 fn pair() -> Pair {
-    let pairs = (0..crate::constants::PAIRED_READS).map(|_| change(counter::read, system));
+    let pairs =
+        (0..crate::constants::PAIRED_READS).map(|_| change(counter::read, counter::unslewed));
     pairs
         .min_by_key(|p| p.error)
         .expect("one paired read at least")
@@ -139,12 +143,12 @@ fn calibrating() -> u64 {
     let end = pair();
     let ticks = end.reference.saturating_sub(start.reference);
     if !exact(ticks, start.error + end.error) {
-        return end.ns;
+        return system();
     }
     let ns = u128::from(end.ns - start.ns) << SHIFT;
     let scaled = SCALED.get_or_init(|| Scaled {
-        ticks: end.reference,
-        ns: end.ns,
+        ticks: counter::read(),
+        ns: system(),
         ns_per_tick: (ns / ticks as u128) as u64,
     });
     scaled.now()
@@ -181,6 +185,37 @@ mod counter {
         unsafe { flags.read_volatile() & 1 == 1 }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn unslewed() -> u64 {
+        #[repr(C)]
+        struct Timespec {
+            seconds: i64,
+            nanoseconds: i64,
+        }
+        extern "C" {
+            fn clock_gettime(clock: i32, time: *mut Timespec) -> i32;
+        }
+        const CLOCK_MONOTONIC_RAW: i32 = 4;
+        let mut time = Timespec {
+            seconds: 0,
+            nanoseconds: 0,
+        };
+        // SAFETY: `clock_gettime` of the C library writes a `struct
+        // timespec`, two 64-bit integers on x86-64, to a valid pointer.
+        let failed = unsafe { clock_gettime(CLOCK_MONOTONIC_RAW, &mut time) } != 0;
+        assert!(
+            !failed,
+            "CLOCK_MONOTONIC_RAW is in every Linux that std supports"
+        );
+        let duration = std::time::Duration::new(time.seconds as u64, time.nanoseconds as u32);
+        duration.as_nanos() as u64
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn unslewed() -> u64 {
+        super::system()
+    }
+
     #[inline]
     pub(super) fn read() -> u64 {
         // SAFETY: `lfence` (SSE2) and `rdtsc` are in every x86-64 processor,
@@ -205,6 +240,10 @@ mod counter {
     pub(super) fn read() -> u64 {
         unreachable!("the counter is read only where it is usable")
     }
+
+    pub(super) fn unslewed() -> u64 {
+        unreachable!("the counter is calibrated only where it is usable")
+    }
 }
 
 #[cfg(test)]
@@ -215,7 +254,6 @@ mod tests {
     #[test]
     fn durations_of_now_are_those_of_the_system_clock() {
         let origin = System::now();
-        let system = || origin.elapsed().as_nanos() as u64;
         let calibrated = || SCALED.get().is_some();
         while !calibrated() && origin.elapsed() < Duration::from_secs(1) {
             now();
@@ -223,10 +261,14 @@ mod tests {
         }
         assert_eq!(calibrated(), counter::usable(), "the counter where usable");
         println!("counter {}, after {:?}", calibrated(), origin.elapsed());
+        let reference = match calibrated() {
+            true => counter::unslewed,
+            false => system,
+        };
         for interval in [0, 1, 100, 2000].map(Duration::from_millis) {
-            let start = change(now, system);
+            let start = change(now, reference);
             std::thread::sleep(interval);
-            let end = change(now, system);
+            let end = change(now, reference);
             let (ns, system_ns) = (end.reference - start.reference, end.ns - start.ns);
             let reads = start.error + end.error;
             let bound = system_ns as f64 * crate::constants::CLOCK_ERROR + reads as f64;
