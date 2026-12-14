@@ -1,11 +1,9 @@
 //! Reading run records into [`Record`]s, and the tree of a record by path.
 
-use crate::constants::SCHEMAS;
 use crate::json::Json;
 use crate::Result;
-use rsprobe::measure::{BUSY, CALLS, WALL, WORKER_CALLS};
 use rsprobe::{Calibration, Event, Kind, Level, Node, Param, Record, Site, ThreadNodes};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 use std::sync::Mutex;
 
@@ -179,20 +177,17 @@ pub fn children(nodes: &Nodes) -> Vec<Vec<usize>> {
 }
 
 /// A record as the commands read it: its source (a file name or a label in
-/// messages), the schema it was written in, the record and its nodes merged
-/// by path.
+/// messages), the record and its nodes merged by path.
 #[derive(Clone, Debug)]
 pub struct Run {
     pub file: String,
-    pub schema: u64,
     pub record: Record,
     pub nodes: Nodes,
     paths: Vec<Path>,
 }
 
 impl Run {
-    /// The record `record` named `file`, a path or any label, of the current
-    /// schema.
+    /// The record `record` named `file`, a path or any label.
     pub fn new(file: impl Into<String>, record: Record) -> Run {
         let scope = |s: &&'static rsprobe::Site| (s.name, s.module);
         let paths = (0..record.nodes.len() as u32)
@@ -200,7 +195,6 @@ impl Run {
             .collect();
         let mut run = Run {
             file: file.into(),
-            schema: SCHEMAS[SCHEMAS.len() - 1],
             record,
             nodes: Nodes::default(),
             paths,
@@ -299,17 +293,20 @@ fn id(v: &Json, k: &str) -> Result<Option<u32>> {
 }
 
 fn level(v: &Json) -> Result<Level> {
-    let name = string(v, "level")?;
-    let all = [
-        Level::ERROR,
-        Level::WARN,
-        Level::INFO,
-        Level::DEBUG,
-        Level::TRACE,
-    ];
-    all.into_iter()
-        .find(|l| l.name() == name)
-        .ok_or_else(|| format!("level {name}"))
+    get(v, "level", Json::str)?.parse()
+}
+
+fn interned_site(v: &Json) -> Result<&'static Site> {
+    type Key = (&'static str, &'static str, &'static str, u32, Level);
+    static SITES: Mutex<BTreeMap<Key, &'static Site>> = Mutex::new(BTreeMap::new());
+    let file = v.get("file").map_or(Ok(""), |_| string(v, "file"))?;
+    let line = v.get("line").and_then(Json::u64).unwrap_or(0) as u32;
+    let (name, module) = (string(v, "name")?, string(v, "module")?);
+    let level = level(v)?;
+    let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
+    let new = || &*Box::leak(Box::new(Site::new(name, module, file, line, level)));
+    let key = (name, module, file, line, level);
+    Ok(*sites.entry(key).or_insert_with(new))
 }
 
 fn values(v: &Json) -> Result<Vec<(&'static str, u64)>> {
@@ -322,30 +319,21 @@ fn values(v: &Json) -> Result<Vec<(&'static str, u64)>> {
     .collect()
 }
 
-/// A record from its JSON. Names are interned and sites allocated for the
-/// life of the process, as the record's types hold them.
+/// A record from its JSON. Names and sites are interned for the life of the
+/// process, as the record's types hold them.
 pub fn parse(text: &str) -> Result<Record> {
     read("", text).map(|r| r.record)
 }
 
-/// The record `file` from its JSON, of a schema in [`SCHEMAS`]. Schema 2 has
-/// no split by kind of thread: its `busy` holds the spans of handle guards
-/// too, and `worker_calls` is taken as `calls` where `wall` is 0 and `busy`
-/// is not, the nodes that ran on workers only.
+/// The record `file` from its JSON, of schema [`rsprobe::SCHEMA`].
 pub fn read(file: &str, text: &str) -> Result<Run> {
     let doc = Json::parse(text)?;
     let schema = doc.get("schema").and_then(Json::u64);
-    let Some(schema) = schema.filter(|s| SCHEMAS.contains(s)) else {
-        let s = schema.map_or("None".into(), |s| s.to_string());
-        return Err(format!("record schema {s}, this tool reads {SCHEMAS:?}"));
-    };
-    let split = |mut values: Vec<(&'static str, u64)>| {
-        let get = |m| values.iter().find(|v| v.0 == m).map_or(0, |v| v.1);
-        if schema == 2 && get(WALL) == 0 && get(BUSY) > 0 {
-            values.push((WORKER_CALLS, get(CALLS)));
-        }
-        values
-    };
+    let reads = rsprobe::SCHEMA;
+    if schema != Some(reads.into()) {
+        let s = schema.map_or("none".into(), |s| s.to_string());
+        return Err(format!("record schema {s}, this tool reads schema {reads}"));
+    }
     let int = |v: &Json, k: &str| get(v, k, Json::u64);
     let params = get(&doc, "params", Json::members)?.iter().map(|(k, v)| {
         let x = match v {
@@ -370,18 +358,8 @@ pub fn read(file: &str, text: &str) -> Result<Run> {
         }
         measures.push((m, kind.str() != Some("noisy")));
     }
-    let sites = get(&doc, "sites", Json::arr)?.iter().map(|v| {
-        let file = v.get("file").map_or(Ok(""), |_| string(v, "file"))?;
-        let line = v.get("line").and_then(Json::u64).unwrap_or(0) as u32;
-        let site = Site::new(
-            string(v, "name")?,
-            string(v, "module")?,
-            file,
-            line,
-            level(v)?,
-        );
-        Ok((int(v, "id")? as u32, &*Box::leak(Box::new(site))))
-    });
+    let sites = get(&doc, "sites", Json::arr)?.iter();
+    let sites = sites.map(|v| Ok((int(v, "id")? as u32, interned_site(v)?)));
     let sites: Vec<(u32, &'static Site)> = sites.collect::<Result<_>>()?;
     let mut nodes = Vec::new();
     for (i, v) in get(&doc, "nodes", Json::arr)?.iter().enumerate() {
@@ -394,7 +372,7 @@ pub fn read(file: &str, text: &str) -> Result<Run> {
         nodes.push(Node {
             parent,
             site,
-            values: split(values(v)?),
+            values: values(v)?,
         });
     }
     if nodes.is_empty()
@@ -416,7 +394,7 @@ pub fn read(file: &str, text: &str) -> Result<Run> {
         for n in get(t, "nodes", Json::arr)? {
             ns.get_mut(int(n, "id")? as usize)
                 .ok_or("a thread's node id")?
-                .values = split(values(n)?);
+                .values = values(n)?;
         }
         let handle = get(t, "handle", Some)? == &Json::Bool(true);
         Ok(ThreadNodes {
@@ -451,9 +429,6 @@ pub fn read(file: &str, text: &str) -> Result<Run> {
             int(w, "count")?,
         ))
     });
-    if schema == 2 {
-        measures.push((WORKER_CALLS, true));
-    }
     let record = Record {
         params: params.collect::<Result<_>>()?,
         calibration: Calibration {
@@ -469,9 +444,7 @@ pub fn read(file: &str, text: &str) -> Result<Run> {
         warnings_dropped: doc.get("warnings_dropped").and_then(Json::u64).unwrap_or(0),
         nodes,
     };
-    let mut run = Run::new(file, record);
-    run.schema = schema;
-    Ok(run)
+    Ok(Run::new(file, record))
 }
 
 /// A record file.

@@ -282,11 +282,6 @@ pub fn text(runs: &[Run], asked: &[(String, String)], summed: bool) -> String {
     } else {
         0.0
     };
-    let old = runs.iter().filter(|r| r.schema == 2).count();
-    let old = match old {
-        0 => String::new(),
-        n => format!(" Schema 2 in {n} of {k}: no split by kind of thread, busy includes the handle guard spans (wall + busy counts a section twice), worker_calls taken as calls where wall is 0."),
-    };
     let cols: Vec<&str> = [WALL, BUSY, POOL]
         .into_iter()
         .filter(|m| rs.iter().any(|r| r.v.get(m) != 0.0))
@@ -299,7 +294,7 @@ pub fn text(runs: &[Run], asked: &[(String, String)], summed: bool) -> String {
     let head: String = cols.iter().map(|m| format!(" {m:>TIME_WIDTH$}")).collect();
     let mut out = vec![
         format!(
-            "{k} record{}{merged}. {}{old}",
+            "{k} record{}{merged}. {}",
             if k > 1 { "s" } else { "" },
             ps.collect::<Vec<_>>().join(" ")
         ),

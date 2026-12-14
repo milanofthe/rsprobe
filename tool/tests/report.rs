@@ -245,7 +245,7 @@ fn folded_and_rows() {
 }
 
 #[test]
-fn schema_is_checked_and_the_reader_reads_what_the_crate_writes() {
+fn the_reader_reads_what_the_crate_writes_and_refuses_another_schema() {
     let mut r = calibrated(vec!["wait"]).record(NODES);
     r.params = vec![
         ("n".into(), Param::Num(1000.0)),
@@ -257,9 +257,14 @@ fn schema_is_checked_and_the_reader_reads_what_the_crate_writes() {
         handle: false,
         nodes: r.nodes.clone(),
     }];
-    let event = Event {
+    let mut levels = Level::ALL[1..].iter().cycle();
+    for s in &mut r.sites {
+        let level = *levels.next().unwrap();
+        s.1 = Box::leak(Box::new(Site::new(s.1.name, "m", "f", 1, level)));
+    }
+    let event = |level| Event {
         node: 1,
-        level: Level::WARN,
+        level,
         module: "m",
         file: "f",
         line: 3,
@@ -268,28 +273,15 @@ fn schema_is_checked_and_the_reader_reads_what_the_crate_writes() {
         label: None,
         kind: Kind::Message("x".into()),
     };
-    r.warnings = vec![(event, 2)];
+    r.warnings = Level::ALL[1..].iter().map(|&l| (event(l), 2)).collect();
     let json = r.to_string();
     assert_eq!(parse(&json).unwrap().to_string(), json);
-    assert!(parse(&json.replace("\"schema\":3", "\"schema\":4")).is_err());
-    assert!(parse(&json.replace("\"schema\":3", "\"schema\":1")).is_err());
-}
-
-#[test]
-fn schema_2_is_read_and_named() {
-    let mut handle_spans_in_busy = NODES.to_vec();
-    handle_spans_in_busy[3] = (&["par"], &[("calls", 1), ("wall", 1000), ("busy", 3600)]);
-    handle_spans_in_busy[4] = (&["par", "task"], &[("calls", 4), ("busy", 3500)]);
-    let json = common::run(&handle_spans_in_busy).record.to_string();
-    let run = rsprobe_tool::read("old.json", &json.replace("\"schema\":3", "\"schema\":2"));
-    let run = run.unwrap();
-    assert_eq!(run.schema, 2);
-    let at = |p: &str| run.record.nodes[run.record.find(&[p]).unwrap() as usize].clone();
-    assert_eq!(at("par").get("worker_calls"), 0);
-    let task = run.record.find(&["par", "task"]).unwrap() as usize;
-    assert_eq!(run.record.nodes[task].get("worker_calls"), 4);
-    let text = report::text(&[run], &[], false);
-    assert!(text.lines().next().unwrap().contains("Schema 2 in 1 of 1"));
+    let current = format!("\"schema\":{},", rsprobe::SCHEMA);
+    for (other, has) in [("\"schema\":2,", "2"), ("", "none")] {
+        let err = parse(&json.replace(&current, other)).unwrap_err();
+        let reads = format!("this tool reads schema {}", rsprobe::SCHEMA);
+        assert_eq!(err, format!("record schema {has}, {reads}"));
+    }
 }
 
 fn solve_in(module: &'static str) -> Run {
