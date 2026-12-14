@@ -4,7 +4,7 @@
 
 mod common;
 
-use rsprobe_tool::ab::{case, schedule};
+use rsprobe_tool::ab::{case, order as order_of, schedule, POSITION};
 use rsprobe_tool::constants::MIN_ROUNDS;
 use std::process::Command;
 
@@ -58,9 +58,28 @@ fn one_table_across_cases() {
         "{b_takes_twice_a}"
     );
     for r in &rows {
-        assert_eq!(r[8..], ["slower", "0", "fails", "on", "(run)", "wall"]);
+        assert_eq!(
+            r[8..],
+            ["slower", "0", "fails", "(p", "0.03125)"],
+            "both cases are slower in every round, the smallest p-value of 5 rounds"
+        );
     }
-    assert_eq!(std::fs::read_dir(out.join("large/b")).unwrap().count(), 5);
+    let positions = |arm: &str| std::fs::read_to_string(out.join("large").join(arm).join(POSITION));
+    let (a, b) = (positions("a").unwrap(), positions("b").unwrap());
+    let first: Vec<bool> = a.lines().map(|l| l == "1").collect();
+    let order = text.lines().filter(|l| l.contains(" order "));
+    assert_eq!(
+        first,
+        order.map(|l| l.ends_with("order a b")).collect::<Vec<_>>(),
+        "the positions are those printed per round"
+    );
+    assert!(a.lines().zip(b.lines()).all(|(x, y)| x != y));
+    assert_eq!(
+        order_of(&out.join("large/a"), &out.join("large/b")).unwrap(),
+        Some(first)
+    );
+    let records = |d: &str| std::fs::read_dir(out.join(d)).unwrap().count();
+    assert_eq!(records("large/b"), 5 + 1, "five records and the positions");
     std::fs::remove_dir_all(&out).unwrap();
 }
 

@@ -6,7 +6,6 @@ mod common;
 
 use common::{close, constants::ROUND_OFF};
 use rsprobe_tool::compare::compare;
-use rsprobe_tool::constants::GATE;
 use rsprobe_tool::fmt::path;
 use rsprobe_tool::json::Json;
 use rsprobe_tool::{critical, load_set, report, scale};
@@ -111,7 +110,7 @@ fn report_of_the_workload() {
 #[test]
 fn compare_of_two_sizes() {
     let (a, b) = (set(1000, 2, 3), set(1500, 2, 3));
-    let c = compare(&load_set(&[&a]).unwrap(), &load_set(&[&b]).unwrap(), &GATE);
+    let c = compare(&load_set(&[&a]).unwrap(), &load_set(&[&b]).unwrap(), None);
     let exact: Vec<_> = c
         .exact
         .iter()
@@ -233,7 +232,9 @@ fn ab_of_two_thread_counts() {
     assert!(text.contains("round 5/5 b"));
     assert!(text.contains("5 pairs by round"));
     assert!(text.contains("pairs/task                       calls        2 -> 1"));
-    assert_eq!(std::fs::read_dir(out.join("b")).unwrap().count(), 5);
+    let records = std::fs::read_dir(out.join("b")).unwrap().flatten();
+    let json = records.filter(|e| e.path().extension().is_some_and(|x| x == "json"));
+    assert_eq!(json.count(), 5);
 }
 
 #[test]

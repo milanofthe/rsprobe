@@ -1,6 +1,6 @@
 //! Sums, medians, the interval of paired ratios and the scaling fit.
 
-use crate::constants::{CONFIDENCE, LOG_POWERS};
+use crate::constants::{CONFIDENCE, EXACT_PATTERNS, LOG_POWERS, PATTERN_DRAWS, SEED};
 
 /// A sum with Neumaier's compensation (exact for integers below 2^53).
 pub fn sum(xs: impl IntoIterator<Item = f64>) -> f64 {
@@ -72,9 +72,18 @@ impl Rng {
     }
 }
 
+fn interval_rank(p: &[f64]) -> (usize, f64) {
+    let (mut c, mut below) = (1, p[0]);
+    while c + 1 < p.len() && 2.0 * (below + p[c]) <= 1.0 - CONFIDENCE {
+        below += p[c];
+        c += 1;
+    }
+    (c, 1.0 - 2.0 * below)
+}
+
 /// The rank C of the signed-rank interval of n pairs and its coverage: the
-/// largest C whose interval covers at least CONFIDENCE, or C = 1, the widest
-/// interval, where no C does (n = 5: 93.75 percent). The coverage is
+/// largest C whose interval covers at least CONFIDENCE, or C = 1, the
+/// widest interval, where no C does (n = 5: 93.75 percent). The coverage is
 /// 1 - 2 P(T+ <= C - 1) under the exact null distribution of the
 /// signed-rank statistic T+, the number of the 2^n sign patterns with each
 /// rank sum, built by adding the ranks one at a time.
@@ -87,12 +96,33 @@ pub fn signed_rank(n: usize) -> (usize, f64) {
             p[s] = 0.5 * (p[s] + if s >= rank { p[s - rank] } else { 0.0 });
         }
     }
-    let (mut c, mut below) = (1, p[0]);
-    while c < m && 2.0 * (below + p[c]) <= 1.0 - CONFIDENCE {
-        below += p[c];
-        c += 1;
+    interval_rank(&p)
+}
+
+/// The rank C of the Mann-Whitney interval of a shift between groups of m
+/// and k values and its coverage, chosen as in [`signed_rank`], from the
+/// exact null distribution of U, the number of pairs in which the value of
+/// the first group is larger: P_{m,k}(u) = m/(m+k) P_{m-1,k}(u-k) + k/(m+k)
+/// P_{m,k-1}(u), by whether the largest value is in the first group, and
+/// P_{0,k} = P_{m,0} puts all mass on U = 0.
+pub fn mann_whitney(m: usize, k: usize) -> (usize, f64) {
+    let mut row: Vec<Vec<f64>> = (0..=k).map(|_| vec![1.0]).collect();
+    for i in 1..=m {
+        let mut next: Vec<Vec<f64>> = vec![vec![1.0]];
+        for j in 1..=k {
+            let w = (i as f64 / (i + j) as f64, j as f64 / (i + j) as f64);
+            let mut p = vec![0.0; i * j + 1];
+            for (u, x) in row[j].iter().enumerate() {
+                p[u + j] += w.0 * x;
+            }
+            for (u, x) in next[j - 1].iter().enumerate() {
+                p[u] += w.1 * x;
+            }
+            next.push(p);
+        }
+        row = next;
     }
-    (c, 1.0 - 2.0 * below)
+    interval_rank(&row[k])
 }
 
 /// The ratio b_i / a_i of n paired values, as the Hodges-Lehmann estimate
@@ -116,15 +146,228 @@ pub fn signed_rank(n: usize) -> (usize, f64) {
 /// there than at 5 (the numbers are in the pull request that introduced
 /// this function).
 pub fn paired_ratio(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
-    let d: Vec<f64> = a.iter().zip(b).map(|(x, y)| (y / x).ln()).collect();
+    let d = log_ratios(a, b);
     let mut walsh = Vec::with_capacity(d.len() * (d.len() + 1) / 2);
     for (i, x) in d.iter().enumerate() {
         walsh.extend(d[i..].iter().map(|y| 0.5 * (x + y)));
     }
-    walsh.sort_by(|x, y| x.total_cmp(y));
-    let c = signed_rank(d.len()).0;
-    let m = walsh.len();
-    (median(&walsh).exp(), walsh[c - 1].exp(), walsh[m - c].exp())
+    ends(walsh, signed_rank(d.len()).0)
+}
+
+/// The ratio b_i / a_i of n rounds of a two-period crossover, where `ab[i]`
+/// says that a ran first in round i: in log space, with c_i = ln(second /
+/// first) the effect of b over a is tau + pi in a round AB and pi - tau in a
+/// round BA, pi the effect of the second position, so that half the shift
+/// of c between the groups is tau whatever pi is (Koch, Biometrics 28,
+/// 1972). Returns half the Hodges-Lehmann estimate of the shift, the median
+/// of (d_j + d_k) / 2 over j in AB and k in BA with d = ln(b / a), and half
+/// the C-th smallest and C-th largest of those differences with C from
+/// [`mann_whitney`], as ratios. The coverage is exact where the c of each
+/// group are independent and of one shape.
+pub fn crossover_ratio(a: &[f64], b: &[f64], ab: &[bool]) -> (f64, f64, f64) {
+    let d = log_ratios(a, b);
+    let group = |first: bool| (0..d.len()).filter(move |&i| ab[i] == first);
+    let mut shifts = Vec::new();
+    for j in group(true) {
+        shifts.extend(group(false).map(|k| 0.5 * (d[j] + d[k])));
+    }
+    let m = ab.iter().filter(|x| **x).count();
+    ends(shifts, mann_whitney(m, d.len() - m).0)
+}
+
+fn log_ratios(a: &[f64], b: &[f64]) -> Vec<f64> {
+    a.iter().zip(b).map(|(x, y)| (y / x).ln()).collect()
+}
+
+fn ends(mut xs: Vec<f64>, c: usize) -> (f64, f64, f64) {
+    xs.sort_by(|x, y| x.total_cmp(y));
+    let m = xs.len();
+    (median(&xs).exp(), xs[c - 1].exp(), xs[m - c].exp())
+}
+
+/// How a comparison analyses its pairs: as paired ratios, or as a
+/// two-period crossover where the order of each round is known (`ab[i]`: a
+/// ran first in round i) and the rounds of each order allow an interval of
+/// CONFIDENCE ([`Design::of`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Design {
+    #[default]
+    Paired,
+    Crossover(Vec<bool>),
+}
+
+impl Design {
+    /// The crossover where the order of n pairs is known and the widest
+    /// Mann-Whitney interval of its groups covers CONFIDENCE (4 rounds of
+    /// each order: 97.1 percent; 3 and 4: 94.3), the paired design
+    /// otherwise. The choice depends on the order alone, which `ab` draws
+    /// before the rounds run, and not on the values.
+    pub fn of(order: Option<Vec<bool>>, n: usize) -> Design {
+        match order {
+            Some(ab) if ab.len() == n => {
+                let m = ab.iter().filter(|x| **x).count();
+                match mann_whitney(m, n - m).1 >= CONFIDENCE {
+                    true => Design::Crossover(ab),
+                    false => Design::Paired,
+                }
+            }
+            _ => Design::Paired,
+        }
+    }
+
+    /// B/A over the pairs with its interval: [`paired_ratio`] or
+    /// [`crossover_ratio`].
+    pub fn ratio(&self, a: &[f64], b: &[f64]) -> (f64, f64, f64) {
+        match self {
+            Design::Paired => paired_ratio(a, b),
+            Design::Crossover(ab) => crossover_ratio(a, b, ab),
+        }
+    }
+
+    /// The coverage of the interval at n pairs.
+    pub fn coverage(&self, n: usize) -> f64 {
+        match self {
+            Design::Paired => signed_rank(n).1,
+            Design::Crossover(ab) => {
+                let m = ab.iter().filter(|x| **x).count();
+                mann_whitney(m, n - m).1
+            }
+        }
+    }
+
+    /// The one-sided level of the verdict slower at n pairs, (1 -
+    /// coverage) / 2: 2.44 percent paired at 10 pairs, 1.59 as a crossover
+    /// of 5 and 5 rounds.
+    pub fn level(&self, n: usize) -> f64 {
+        (1.0 - self.coverage(n)) / 2.0
+    }
+
+    /// Adjusted p-values of H hypotheses on the same rounds, each that B/A
+    /// of its series d_h = ln(b_h / a_h) is at most exp(margin), by max-T
+    /// (Westfall and Young, Resampling-Based Multiple Testing, 1993, sec.
+    /// 2.6) over the rearrangements of the rounds that leave the null at its
+    /// boundary unchanged. Paired, these are the 2^n swaps of the two runs
+    /// of a round, which flip the sign of e = d - margin in every hypothesis
+    /// at once, and the statistic is the signed-rank sum of e. As a
+    /// crossover they are the assignments of the rounds to the orders with
+    /// the observed group sizes, and the statistic is the rank sum in the
+    /// rounds AB of u, which is c - margin there and c + margin in the rounds
+    /// BA with c = ln(second/first), that of Mann-Whitney. The maximum over the
+    /// hypotheses keeps the dependence between them, which comes from the
+    /// rounds they share. With one hypothesis the p-value is that of the
+    /// exact test, so that p <= [`Design::level`] where the lower end of the
+    /// interval of [`Design::ratio`] lies above exp(margin). The
+    /// rearrangements are enumerated where there are at most EXACT_PATTERNS
+    /// of them (all flips of 20 rounds, all assignments of 22 rounds to two
+    /// orders of 11); otherwise PATTERN_DRAWS of them are drawn with a fixed
+    /// seed and p = (1 + hits) / (1 + draws), which keeps the level (Phipson
+    /// and Smyth, Stat. Appl. Genet. Mol. Biol. 9, 2010).
+    pub fn max_t(&self, d: &[Vec<f64>], margin: f64) -> Vec<f64> {
+        let ranked = |e: Vec<f64>, abs: bool| {
+            let key = |x: f64| if abs { x.abs() } else { x };
+            let mut by: Vec<usize> = (0..e.len()).collect();
+            by.sort_by(|&i, &j| key(e[i]).total_cmp(&key(e[j])));
+            let mut r = vec![(0.0, false); e.len()];
+            for (k, &i) in by.iter().enumerate() {
+                r[i] = ((k + 1) as f64, abs && e[i] > 0.0);
+            }
+            r
+        };
+        match self {
+            Design::Paired => {
+                let h = d
+                    .iter()
+                    .map(|d| ranked(d.iter().map(|x| x - margin).collect(), true));
+                max_t(
+                    &h.collect::<Vec<_>>(),
+                    &vec![false; d.first().map_or(0, Vec::len)],
+                    None,
+                )
+            }
+            Design::Crossover(ab) => {
+                let u = |d: &Vec<f64>| -> Vec<f64> {
+                    let c = d
+                        .iter()
+                        .zip(ab)
+                        .map(|(x, &first)| if first { *x } else { -x });
+                    c.zip(ab)
+                        .map(|(c, &first)| if first { c - margin } else { c + margin })
+                        .collect()
+                };
+                let h: Vec<_> = d.iter().map(|d| ranked(u(d), false)).collect();
+                max_t(&h, ab, Some(ab.iter().filter(|x| **x).count()))
+            }
+        }
+    }
+}
+
+fn max_t(h: &[Vec<(f64, bool)>], observed: &[bool], labels: Option<usize>) -> Vec<f64> {
+    let n = observed.len();
+    let t = |g: &[bool], h: &[(f64, bool)]| -> f64 {
+        let mut s = 0.0;
+        for (&(r, flag), &gi) in h.iter().zip(g) {
+            if flag != gi {
+                s += r;
+            }
+        }
+        s
+    };
+    let at: Vec<f64> = h.iter().map(|h| t(observed, h)).collect();
+    let mut hits = vec![0u64; h.len()];
+    let mut tally = |g: &[bool]| {
+        let top = h.iter().map(|h| t(g, h)).fold(f64::MIN, f64::max);
+        for (k, o) in at.iter().enumerate() {
+            hits[k] += (top >= *o) as u64;
+        }
+    };
+    let enumerable = match labels {
+        None => (n < 64).then(|| 1u64 << n),
+        Some(k) => (0..k)
+            .try_fold(1u128, |c, i| {
+                c.checked_mul((n - i) as u128).map(|c| c / (i + 1) as u128)
+            })
+            .and_then(|c| u64::try_from(c).ok()),
+    }
+    .filter(|&c| n < 64 && c <= EXACT_PATTERNS);
+    let mut g = vec![false; n];
+    if let Some(count) = enumerable {
+        let masks: Box<dyn Iterator<Item = u64>> = match labels {
+            None => Box::new(0..1u64 << n),
+            Some(k) => Box::new(
+                std::iter::successors(Some((1u64 << k) - 1), |&x| next_with_as_many_bits(x))
+                    .take_while(|&x| x < 1u64 << n),
+            ),
+        };
+        for mask in masks {
+            for (i, gi) in g.iter_mut().enumerate() {
+                *gi = mask >> i & 1 == 1;
+            }
+            tally(&g);
+        }
+        hits.iter().map(|&k| k as f64 / count as f64).collect()
+    } else {
+        let mut rng = Rng::new(SEED);
+        let mut order: Vec<usize> = (0..n).collect();
+        for _ in 0..PATTERN_DRAWS {
+            match labels {
+                None => g.iter_mut().for_each(|x| *x = rng.next_u64() >> 63 == 1),
+                Some(k) => {
+                    rng.shuffle(&mut order);
+                    g.fill(false);
+                    order[..k].iter().for_each(|&i| g[i] = true);
+                }
+            }
+            tally(&g);
+        }
+        let draws = (PATTERN_DRAWS + 1) as f64;
+        hits.iter().map(|&k| (k + 1) as f64 / draws).collect()
+    }
+}
+
+fn next_with_as_many_bits(x: u64) -> Option<u64> {
+    let low = x.isolate_lowest_one();
+    let r = x + low;
+    (low > 0).then(|| (((r ^ x) >> 2) / low) | r)
 }
 
 /// Least-squares a + b x through the points; (a, b, rms residual).

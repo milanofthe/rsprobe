@@ -1,7 +1,5 @@
 //! Thresholds and sizes of the tool, each with the reason for its value.
 
-use rsprobe::measure::WALL;
-
 /// Two-sided coverage the interval of compare reaches where the pairs allow
 /// it. The signed-rank interval takes discrete coverages; it takes the
 /// smallest at least this one (95.1 percent at 10 pairs, 95.2 at 20), and
@@ -24,11 +22,6 @@ pub const MIN_EFFECT: f64 = 0.01;
 /// (Rigorous benchmarking in reasonable time, ISMM 2013) recommend.
 pub const MIN_ROUNDS: usize = 5;
 
-/// Share of the run a node needs before its slowdown fails the gate: a
-/// slower node below 5 percent moves the run by less than its own timing
-/// noise.
-pub const GATE_SHARE: f64 = 0.05;
-
 /// A node is marked when the estimated scope cost exceeds this share of its
 /// recorded time: beyond it the corrected time is set mostly by the
 /// calibration constants, not by the measurement.
@@ -46,16 +39,22 @@ pub const LOG_POWERS: [i32; 2] = [0, 1];
 /// 5 percent timing noise give a slope error of 0.03; 0.1 is three of them.
 pub const DEPARTURE: f64 = 0.1;
 
-/// Measures that fail the gate of compare and ab unless --gate adds others:
-/// wall is the elapsed time a user waits for. busy and pool also grow where
-/// a worker waits (a task parked until a decision) without anything running
-/// slower, and a time! measure is the program's own reading; they get a
-/// verdict only.
-pub const GATE: [&str; 1] = [WALL];
+/// Seed of the tool's random draws, the arm order of ab and the patterns of
+/// the gate above EXACT_PATTERNS, so that the same rounds run in the
+/// same order and the same records give the same verdict.
+pub const SEED: u64 = 1;
 
-/// Seed of the arm order of ab, so that the same rounds run in the same
-/// order.
-pub const AB_SEED: u64 = 1;
+/// Most patterns of rounds that the gate enumerates: 2^20 are all sign
+/// flips of 20 rounds, and all assignments of 22 rounds to two orders of 11
+/// are 705,432. The 2^20 flips take 66 to 78 ms per hypothesis on one core
+/// of a Ryzen 9 5950X (1, 4 and 10 hypotheses), which keeps compare
+/// interactive at the round counts of ab in use (5 to 20).
+pub const EXACT_PATTERNS: u64 = 1 << 20;
+
+/// Patterns drawn above EXACT_PATTERNS. The p-value (1 + hits) / (1 +
+/// draws) keeps the level for any number of draws; at 2^16 draws its
+/// standard error at a p-value of 2.5 percent is 0.06 percentage points.
+pub const PATTERN_DRAWS: u64 = 1 << 16;
 
 /// Depth of critical: the phase's chain and the chain inside each of its
 /// elements, a pool's tasks and the scopes inside a task.

@@ -1,6 +1,6 @@
 //! `ab`: two commands run alternately, each writing one record per round.
 
-use crate::constants::{AB_SEED, MIN_ROUNDS};
+use crate::constants::{MIN_ROUNDS, SEED};
 use crate::stats::Rng;
 use crate::Result;
 use rsprobe::units::time;
@@ -71,13 +71,42 @@ pub fn schedule<T: Clone>(rounds: usize, arms: &[T], seed: u64) -> Vec<Vec<T>> {
     out
 }
 
+/// The file in a set's directory that holds, per record in name order, the
+/// position of its run in the round: 1 or 2.
+pub const POSITION: &str = "position";
+
+/// Per pair whether A ran first, from the POSITION files of the sets a and
+/// b; none where either is not a directory or has none.
+pub fn order(a: &std::path::Path, b: &std::path::Path) -> Result<Option<Vec<bool>>> {
+    if !(a.is_dir() && b.is_dir()) {
+        return Ok(None);
+    }
+    let read = |d: &std::path::Path| match std::fs::read_to_string(d.join(POSITION)) {
+        Ok(t) => Ok(Some(t.lines().map(|l| l.trim() == "1").collect::<Vec<_>>())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", d.join(POSITION).display())),
+    };
+    match (read(a)?, read(b)?) {
+        (Some(x), Some(y)) if x.len() == y.len() && x.iter().zip(&y).all(|(x, y)| x != y) => {
+            Ok(Some(x))
+        }
+        (Some(_), Some(_)) => Err(format!(
+            "the {POSITION} files of {} and {} do not put one run first in each round",
+            a.display(),
+            b.display()
+        )),
+        _ => Ok(None),
+    }
+}
+
 /// Runs `CMD_A :: CMD_B` (argv split at `::`) alternately for the given
 /// rounds, at least MIN_ROUNDS, A and B in the order of [`schedule`] printed
 /// per round, each with RSPROBE_RECORD set to its record's path under out
 /// (a new temporary directory by default), and prints a line per finished
-/// run. With cases, (NAME, ARGS) pairs, a round runs each case in turn, its
-/// ARGS appended to both commands and its records under out/NAME. Returns
-/// per case its sets, the one case "" without cases.
+/// run. Each set's directory gets the POSITION of its runs. With cases,
+/// (NAME, ARGS) pairs, a round runs each case in turn, its ARGS appended to
+/// both commands and its records under out/NAME. Returns per case its sets,
+/// the one case "" without cases.
 pub fn run(
     rounds: usize,
     argv: &[String],
@@ -120,7 +149,17 @@ pub fn run(
                 .map_err(|e| format!("{}: {e}", dir(c, arm).display()))?;
         }
     }
-    for (k, order) in schedule(rounds, &arms, AB_SEED).iter().enumerate() {
+    let schedule = schedule(rounds, &arms, SEED);
+    for (c, _) in cases {
+        for (arm, _) in &arms {
+            let at =
+                |o: &Vec<(&str, &[String])>| o.iter().position(|x| x.0 == *arm).unwrap_or(0) + 1;
+            let text: String = schedule.iter().map(|o| format!("{}\n", at(o))).collect();
+            let path = dir(c, arm).join(POSITION);
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    for (k, order) in schedule.iter().enumerate() {
         let names: Vec<&str> = order.iter().map(|a| a.0).collect();
         println!("round {}/{rounds} order {}", k + 1, names.join(" "));
         for (c, args) in cases {
