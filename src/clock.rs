@@ -1,16 +1,42 @@
 //! The one clock of every crate that runs on rsprobe: nanoseconds since the
 //! first read in the process. Where a host set one ([`set_clock`]) it is the
 //! host's. Otherwise it is the processor's counter where the conditions of a
-//! clock hold for it ([`counter::usable`], tested once per process), else
+//! clock hold for it (`counter::usable`, tested once per process), else
 //! `std::time::Instant`. A target without a clock and without a host clock
 //! (wasm32) reads zero, so nothing that times traps there.
 //!
-//! The counter is calibrated against `Instant` without a wait. Reads return
-//! `Instant` until the counter has advanced so far since a first paired read
-//! of both clocks that the uncertainty of that pair and of a second one is
-//! [`CLOCK_ERROR`](crate::CLOCK_ERROR) of the interval between them. From the
-//! second pair on, reads return the counter scaled by the rate between the
-//! pairs, continuing from the time of the second pair.
+//! The counter is calibrated against `Instant` without a wait. A calibration
+//! point is the time at which `Instant` changes to a new value, located
+//! between two reads of the counter, which holds whatever the resolution of
+//! `Instant` (100 ns under Windows); of `PAIRED_READS` such points the
+//! narrowest counts, and half its width is its error. Reads return `Instant`
+//! until the counter has advanced so far since the first point that the
+//! errors of that point and of a second one are `CLOCK_ERROR` of the interval
+//! between them. From the second point on, reads return the counter scaled by
+//! the rate between the points (in units of 2^-`SHIFT` ns per tick),
+//! continuing from the time of the second point.
+//!
+//! The counter is the time-stamp counter of x86-64 under Linux and Windows,
+//! read after every earlier instruction has completed (`lfence; rdtsc`, as
+//! the Linux vDSO reads it). It is a clock where two conditions hold:
+//!
+//! - It is invariant, which means that it runs at a constant rate in every
+//!   P-, C- and T-state: CPUID 8000_0007h EDX bit 8 (`TscInvariant` in the
+//!   AMD64 Architecture Programmer's Manual vol. 3,
+//!   <https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/programmer-references/24594.pdf>;
+//!   Intel SDM vol. 3B 18.17.1). A hypervisor is expected to clear the bit
+//!   where a live migration could change the rate
+//!   (<https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps>).
+//! - The operating system keeps its own clock on it, which it does only where
+//!   it found the counters of all processors synchronized. Linux selects the
+//!   clocksource `tsc` only while its check of the counters at the start of
+//!   each processor and its watchdog find them synchronized and stable
+//!   (<https://github.com/torvalds/linux/blob/master/arch/x86/kernel/tsc_sync.c>).
+//!   Windows reads the counter in user mode for `QueryPerformanceCounter`
+//!   (`QpcBypassEnabled` of `KUSER_SHARED_DATA`,
+//!   <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-kuser_shared_data>)
+//!   only where it found it suitable, and reads a platform timer through a
+//!   system call elsewhere.
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -45,8 +71,6 @@ pub fn now() -> u64 {
 
 const SHIFT: u32 = 32;
 
-/// The counter as a clock: `ns` at `ticks`, `ns_per_tick` in units of
-/// 2^-[`SHIFT`] ns.
 struct Scaled {
     ticks: u64,
     ns: u64,
@@ -60,8 +84,6 @@ impl Scaled {
     }
 }
 
-/// A time of a clock and the reading of a reference clock at that time,
-/// within `error` of the reference.
 #[derive(Clone, Copy)]
 struct Pair {
     reference: u64,
@@ -69,12 +91,6 @@ struct Pair {
     error: u64,
 }
 
-/// The time at which `clock` changes to a new value, `ns`, against
-/// `reference`: the change lies between the reads of `reference` before the
-/// last read of the old value and after the first read of the new one, which
-/// holds whatever the resolution of `clock` (100 ns for the system clock of
-/// Windows). `reference` is the middle of the two and `error` half of their
-/// distance, rounded up.
 fn change(reference: impl Fn() -> u64, clock: impl Fn() -> u64) -> Pair {
     let (mut before, mut old) = (reference(), clock());
     loop {
@@ -92,10 +108,8 @@ fn change(reference: impl Fn() -> u64, clock: impl Fn() -> u64) -> Pair {
     }
 }
 
-/// The narrowest of [`PAIRED_READS`](crate::PAIRED_READS) changes of the
-/// system clock against the counter.
 fn pair() -> Pair {
-    let pairs = (0..crate::PAIRED_READS).map(|_| change(counter::read, system));
+    let pairs = (0..crate::constants::PAIRED_READS).map(|_| change(counter::read, system));
     pairs
         .min_by_key(|p| p.error)
         .expect("one paired read at least")
@@ -110,14 +124,12 @@ fn system() -> u64 {
     epoch.elapsed().as_nanos() as u64
 }
 
-/// [`now`] before the counter is calibrated, and always where it is not a
-/// clock: the system clock, and the counter from the read at which the
-/// calibration is exact enough.
 fn calibrating() -> u64 {
     let Some(start) = *START.get_or_init(|| counter::usable().then(pair)) else {
         return system();
     };
-    let exact = |ticks: u64, error: u64| ticks as f64 * crate::CLOCK_ERROR >= error as f64;
+    let exact =
+        |ticks: u64, error: u64| ticks as f64 * crate::constants::CLOCK_ERROR >= error as f64;
     if !exact(
         counter::read().saturating_sub(start.reference),
         2 * start.error,
@@ -138,7 +150,6 @@ fn calibrating() -> u64 {
     scaled.now()
 }
 
-/// The time-stamp counter of x86-64 under Linux and Windows.
 #[cfg(all(
     target_arch = "x86_64",
     any(target_os = "linux", target_os = "windows"),
@@ -147,31 +158,18 @@ fn calibrating() -> u64 {
 mod counter {
     use std::arch::x86_64::{__cpuid, _mm_lfence, _rdtsc};
 
-    /// Whether the counter is a clock: it is invariant, so that it runs at a
-    /// constant rate in every P-, C- and T-state (CPUID 8000_0007h, EDX bit
-    /// 8; a hypervisor clears the bit where a live migration could change
-    /// the rate), and the operating system keeps its own clock on it, which
-    /// it does only after it found the counters of all processors
-    /// synchronized.
     pub(super) fn usable() -> bool {
         let invariant =
             __cpuid(0x8000_0000).eax >= 0x8000_0007 && __cpuid(0x8000_0007).edx >> 8 & 1 == 1;
         invariant && system_clock_reads_it()
     }
 
-    /// Linux selects the clocksource `tsc` only while its check of the
-    /// counters at the start of each processor and its watchdog find them
-    /// synchronized and stable.
     #[cfg(target_os = "linux")]
     fn system_clock_reads_it() -> bool {
         const SOURCE: &str = "/sys/devices/system/clocksource/clocksource0/current_clocksource";
         std::fs::read_to_string(SOURCE).is_ok_and(|s| s.trim() == "tsc")
     }
 
-    /// Windows reads the counter in user mode for `QueryPerformanceCounter`
-    /// (bit 0 of `QpcBypassEnabled` in `KUSER_SHARED_DATA`, ntddk.h) only
-    /// where it found it suitable; elsewhere it reads a platform timer
-    /// through a system call.
     #[cfg(target_os = "windows")]
     fn system_clock_reads_it() -> bool {
         const KUSER_SHARED_DATA: usize = 0x7FFE_0000;
@@ -183,8 +181,6 @@ mod counter {
         unsafe { flags.read_volatile() & 1 == 1 }
     }
 
-    /// The counter, read after every earlier instruction has completed, as
-    /// the Linux vDSO reads it.
     #[inline]
     pub(super) fn read() -> u64 {
         // SAFETY: `lfence` (SSE2) and `rdtsc` are in every x86-64 processor,
@@ -196,7 +192,6 @@ mod counter {
     }
 }
 
-/// No counter: [`now`] reads the system clock.
 #[cfg(not(all(
     target_arch = "x86_64",
     any(target_os = "linux", target_os = "windows"),
@@ -234,7 +229,7 @@ mod tests {
             let end = change(now, system);
             let (ns, system_ns) = (end.reference - start.reference, end.ns - start.ns);
             let reads = start.error + end.error;
-            let bound = system_ns as f64 * crate::CLOCK_ERROR + reads as f64;
+            let bound = system_ns as f64 * crate::constants::CLOCK_ERROR + reads as f64;
             let error = ns.abs_diff(system_ns) as f64;
             let at = format!("{interval:?}: {ns} ns against {system_ns} ns");
             println!("{at}, bound {bound} ns");

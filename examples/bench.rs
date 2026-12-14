@@ -131,9 +131,7 @@ fn median_alloc_free_ns() -> f64 {
 
 fn main() {
     println!("{:<48} {:>8}", "case", "ns");
-    // The first read starts the calibration of the clock, which ends during
-    // the warm-up.
-    now();
+    let _calibrating_during_the_warm_up = now();
     let _warm_up = median_ns_per_call(1, |_| alloc_free(&System, 16));
     for size in [16, 65536] {
         row(

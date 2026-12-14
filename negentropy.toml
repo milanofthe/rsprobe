@@ -1,4 +1,5 @@
 library = ["src/**"]
+constants = ["src/constants.rs"]
 
 [allow]
 environment = ["RECORD_ENV", "NO_COLOR"]
