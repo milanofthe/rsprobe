@@ -66,9 +66,23 @@ pub fn now() -> u64 {
     if cfg!(target_arch = "wasm32") {
         return 0;
     }
-    match SCALED.get() {
-        Some(counter) => counter.now(),
+    match SOURCE.get() {
+        Some(source) => source.now(),
         None => calibrating(),
+    }
+}
+
+enum Source {
+    System(std::time::Instant),
+    Counter(Scaled),
+}
+
+impl Source {
+    fn now(&self) -> u64 {
+        match self {
+            Source::System(epoch) => epoch.elapsed().as_nanos() as u64,
+            Source::Counter(counter) => counter.now(),
+        }
     }
 }
 
@@ -121,16 +135,19 @@ fn pair() -> Pair {
 
 static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
 static START: OnceLock<Option<Pair>> = OnceLock::new();
-static SCALED: OnceLock<Scaled> = OnceLock::new();
+static SOURCE: OnceLock<Source> = OnceLock::new();
+
+fn epoch() -> std::time::Instant {
+    *EPOCH.get_or_init(std::time::Instant::now)
+}
 
 fn system() -> u64 {
-    let epoch = EPOCH.get_or_init(std::time::Instant::now);
-    epoch.elapsed().as_nanos() as u64
+    epoch().elapsed().as_nanos() as u64
 }
 
 fn calibrating() -> u64 {
     let Some(start) = *START.get_or_init(|| counter::usable().then(pair)) else {
-        return system();
+        return SOURCE.get_or_init(|| Source::System(epoch())).now();
     };
     let exact =
         |ticks: u64, error: u64| ticks as f64 * crate::constants::CLOCK_ERROR >= error as f64;
@@ -146,10 +163,12 @@ fn calibrating() -> u64 {
         return system();
     }
     let ns = u128::from(end.ns - start.ns) << SHIFT;
-    let scaled = SCALED.get_or_init(|| Scaled {
-        ticks: counter::read(),
-        ns: system(),
-        ns_per_tick: (ns / ticks as u128) as u64,
+    let scaled = SOURCE.get_or_init(|| {
+        Source::Counter(Scaled {
+            ticks: counter::read(),
+            ns: system(),
+            ns_per_tick: (ns / ticks as u128) as u64,
+        })
     });
     scaled.now()
 }
@@ -254,7 +273,7 @@ mod tests {
     #[test]
     fn durations_of_now_are_those_of_the_system_clock() {
         let origin = System::now();
-        let calibrated = || SCALED.get().is_some();
+        let calibrated = || matches!(SOURCE.get(), Some(Source::Counter(_)));
         while !calibrated() && origin.elapsed() < Duration::from_secs(1) {
             now();
             std::thread::sleep(Duration::from_millis(1));
