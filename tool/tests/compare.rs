@@ -17,7 +17,7 @@ use common::constants::{
     SHIFT, SHIFT_NOISE, SHIFT_PAIRS, SHIFT_POWER, SIGNED_RANK, STANDARD_ERRORS,
 };
 use common::{Gauss, Hand};
-use rsprobe_tool::compare::{compare, gate, text, Comparison};
+use rsprobe_tool::compare::{compare, gate, text, Comparison, Gate};
 use rsprobe_tool::constants::{MIN_EFFECT, MIN_ROUNDS};
 use rsprobe_tool::stats::signed_rank;
 use rsprobe_tool::Run;
@@ -63,7 +63,11 @@ fn verdict(c: &Comparison, node: &str, x: &str) -> &'static str {
 }
 
 fn fails(c: &Comparison) -> bool {
-    gate(&[c]).unwrap()[0].unwrap().1
+    gate(&[c]).unwrap()[0].as_ref().unwrap().fails
+}
+
+fn shown(c: &Comparison) -> String {
+    text(c, &Gate::Test(gate(&[c]).unwrap()))
 }
 
 #[test]
@@ -79,7 +83,7 @@ fn ten_percent_at_one_percent_noise_is_flagged() {
 fn intervals_are_reproducible_and_hold_the_ratio_of_medians() {
     let (a, b) = (set(0.0, 0.05, 3), set(0.02, 0.05, 4));
     let (c, d) = (compare(&a, &b, None), compare(&a, &b, None));
-    assert_eq!(text(&c).unwrap(), text(&d).unwrap());
+    assert_eq!(shown(&c), shown(&d));
     for n in &c.noisy {
         let (r, lo, hi) = n.ratio.unwrap();
         assert!(lo <= r && r <= hi, "{lo} {r} {hi}");
@@ -122,17 +126,15 @@ fn exact_difference_is_always_reported() {
         .map(|(p, m, a, b)| (rsprobe_tool::fmt::path(p), *m, *a, *b))
         .collect();
     assert_eq!(exact, [("work".to_string(), "iterations", 10.0, 11.0)]);
-    assert!(text(&c).unwrap().contains("iterations   10 -> 11"));
+    assert!(shown(&c).contains("iterations   10 -> 11"));
     let a = records(0.0, 0.05, 3, 4_000_000, false);
     let c = compare(&a, &records(0.0, 0.05, 4, 4_000_001, false), None);
     assert!(
-        text(&c)
-            .unwrap()
-            .contains("iterations   4000000 -> 4000001"),
+        shown(&c).contains("iterations   4000000 -> 4000001"),
         "a difference that the rounding of a count would hide is written exactly"
     );
     let c = compare(&a, &records(0.0, 0.05, 4, 5_000_000, false), None);
-    assert!(text(&c).unwrap().contains("iterations   4.00 M -> 5.00 M"));
+    assert!(shown(&c).contains("iterations   4.00 M -> 5.00 M"));
 }
 
 #[test]
@@ -161,7 +163,7 @@ fn difference_within_a_set() {
         [("work".to_string(), "iterations", "A", vec![10.0, 12.0])]
     );
     assert!(c.exact.is_empty());
-    assert!(text(&c).unwrap().contains("differs within A: 10 12"));
+    assert!(shown(&c).contains("differs within A: 10 12"));
 }
 
 #[test]
@@ -176,7 +178,7 @@ fn structure_change() {
 }
 
 #[test]
-fn a_slower_node_fails_the_gate_only_through_the_run() {
+fn a_slower_measure_other_than_wall_does_not_fail_the_gate() {
     let pool = |busy: f64, seed| {
         let mut g = Gauss::new(seed);
         let mut draw = |x: f64| (x * g.draw(1.0, 0.01)).round() as u64;
@@ -194,8 +196,8 @@ fn a_slower_node_fails_the_gate_only_through_the_run() {
     let c = compare(&a, &b, None);
     assert_eq!(verdict(&c, "pool", "pool"), "slower");
     assert!(!fails(&c));
-    assert!(text(&c).unwrap().contains(
-        "gate rule: fails where the run's wall time is slower by more than 1%, by the signed-rank test of that interval at p <= 0.02441; the nodes do not enter"
+    assert!(shown(&c).contains(
+        "gate rule: fails where the wall time of the run or of a node of at least 25% of the run in A is slower by more than 1%, at p <= 0.01 by max-T over the 2 hypotheses with the signed-rank statistic over the 2^10 swaps within the rounds"
     ));
 }
 
@@ -206,7 +208,17 @@ fn too_few_pairs() {
     assert_eq!(verdict(&c, "work", "wall"), "too few pairs");
     assert_eq!(gate(&[&c]).unwrap(), [None]);
     let from = format!("B/A per pair with an interval from {MIN_ROUNDS} pairs on");
-    assert!(text(&c).unwrap().contains(&from));
+    assert!(shown(&c).contains(&from));
+}
+
+#[test]
+fn pairs_that_cannot_reach_the_level_give_no_verdict() {
+    let k = MIN_ROUNDS;
+    let c = compare(&set(0.0, 0.01, 1)[..k], &set(0.5, 0.01, 2)[..k], None);
+    assert_eq!(verdict(&c, "work", "wall"), "slower");
+    assert_eq!(gate(&[&c]).unwrap(), [None], "2^-5 lies above the level");
+    assert!(shown(&c)
+        .contains("5 pairs give p-values of 0.03125 at the least, so the gate gives no verdict"));
 }
 
 #[test]
@@ -214,18 +226,14 @@ fn pairs_are_rounds_where_the_record_names_agree() {
     let (a, b) = (set(0.0, 0.01, 1), set(0.10, 0.01, 2));
     let c = compare(&a, &b, None);
     assert!(c.by_round && c.pairs == ROUNDS);
-    assert!(text(&c)
-        .unwrap()
-        .contains("A 10 records, B 10 records, 10 pairs by round"));
+    assert!(shown(&c).contains("A 10 records, B 10 records, 10 pairs by round"));
     let renamed: Vec<Run> = b
         .iter()
         .map(|r| Run::new(format!("b{}", r.file), r.record.clone()))
         .collect();
     let c = compare(&a, &renamed[..8], None);
     assert!(!c.by_round && c.pairs == 8);
-    assert!(text(&c)
-        .unwrap()
-        .contains("A 10 records, B 8 records, 8 pairs in name order"));
+    assert!(shown(&c).contains("A 10 records, B 8 records, 8 pairs in name order"));
     assert_eq!(verdict(&c, "work", "wall"), "slower");
 }
 
@@ -235,9 +243,7 @@ fn coverage_named_is_that_of_the_signed_rank_interval() {
         assert_eq!(signed_rank(n), (c, coverage));
     }
     let c = compare(&set(0.0, 0.01, 1), &set(0.0, 0.01, 2), None);
-    assert!(text(&c)
-        .unwrap()
-        .contains("95.12% Wilcoxon signed-rank interval"));
+    assert!(shown(&c).contains("95.12% Wilcoxon signed-rank interval"));
 }
 
 fn skewed_with_outliers(g: &mut Gauss) -> f64 {

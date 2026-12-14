@@ -216,7 +216,7 @@ fn ab_of_two_thread_counts() {
     let (code, text) = tool(&[
         "ab",
         "--rounds",
-        "5",
+        "10",
         "--out",
         out.to_str().unwrap(),
         "--",
@@ -229,12 +229,12 @@ fn ab_of_two_thread_counts() {
         "1",
     ]);
     assert!(code == 0 || code == 1, "{text}");
-    assert!(text.contains("round 5/5 b"));
-    assert!(text.contains("5 pairs by round"));
+    assert!(text.contains("round 10/10 b"));
+    assert!(text.contains("10 pairs by round"));
     assert!(text.contains("pairs/task                       calls        2 -> 1"));
     let records = std::fs::read_dir(out.join("b")).unwrap().flatten();
     let json = records.filter(|e| e.path().extension().is_some_and(|x| x == "json"));
-    assert_eq!(json.count(), 5);
+    assert_eq!(json.count(), 10);
 }
 
 #[test]

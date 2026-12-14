@@ -1,15 +1,14 @@
 //! `ab`: two commands run alternately, each writing one record per round.
 
-use crate::constants::{MIN_ROUNDS, SEED};
+use crate::compare::{compare, gate, screen, Comparison, Gate};
+use crate::constants::{SCREEN_LEVEL, SCREEN_ROUNDS, SEED};
+use crate::fmt::g;
 use crate::stats::Rng;
-use crate::Result;
+use crate::{load_set, Result};
 use rsprobe::units::time;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
-
-/// The record directories of a case: A and B.
-pub type Sets = (PathBuf, PathBuf);
 
 /// `NAME=ARGS` as (NAME, ARGS split as a POSIX shell does).
 pub fn case(text: &str) -> Result<(String, Vec<String>)> {
@@ -99,29 +98,63 @@ pub fn order(a: &std::path::Path, b: &std::path::Path) -> Result<Option<Vec<bool
     }
 }
 
+/// The comparisons of the cases, by name.
+pub type Cases = Vec<(String, Comparison)>;
+
+/// The two stages of `ab` over the given rounds. `to(n, screen)` runs the
+/// rounds up to n and compares the cases over all n, first with n =
+/// SCREEN_ROUNDS, and again with n = rounds and the p-value of the screen
+/// where that is at most SCREEN_LEVEL. The gate passes at the screen where
+/// its p-value ([`screen`]) lies above SCREEN_LEVEL; otherwise [`gate`]
+/// decides on all rounds, also with rounds = SCREEN_ROUNDS, and on the
+/// SCREEN_ROUNDS rounds where the screen has no hypothesis. The gate fails
+/// only where the test on all rounds rejects, so that its rate of false
+/// gates stays at GATE_LEVEL whatever the screen does. Returns the
+/// comparisons of the last stage and the gate.
+pub fn staged(
+    rounds: usize,
+    mut to: impl FnMut(usize, Option<f64>) -> Result<Cases>,
+) -> Result<(Cases, Gate)> {
+    let mut cs = to(SCREEN_ROUNDS.min(rounds), None)?;
+    let p = screen(&all(&cs))?;
+    match p {
+        Some(p) if p > SCREEN_LEVEL => return Ok((cs, Gate::Screen(p))),
+        Some(p) if rounds > SCREEN_ROUNDS => cs = to(rounds, Some(p))?,
+        _ => {}
+    }
+    let gate = gate(&all(&cs))?;
+    Ok((cs, Gate::Test(gate)))
+}
+
+/// The comparisons of the cases without their names.
+pub fn all(cases: &Cases) -> Vec<&Comparison> {
+    cases.iter().map(|c| &c.1).collect()
+}
+
 /// Runs `CMD_A :: CMD_B` (argv split at `::`) alternately for the given
-/// rounds, at least MIN_ROUNDS, A and B in the order of [`schedule`] printed
-/// per round, each with RSPROBE_RECORD set to its record's path under out
-/// (a new temporary directory by default), and prints a line per finished
-/// run. Each set's directory gets the POSITION of its runs. With cases,
+/// rounds, at least SCREEN_ROUNDS, in the two stages of [`staged`], A and B
+/// in the order of [`schedule`] printed per round, each with RSPROBE_RECORD
+/// set to its record's path under out (a new temporary directory by
+/// default), and prints a line per finished run and the result of the
+/// screen. Each set's directory gets the POSITION of its runs. With cases,
 /// (NAME, ARGS) pairs, a round runs each case in turn, its ARGS appended to
-/// both commands and its records under out/NAME. Returns per case its sets,
-/// the one case "" without cases.
+/// both commands and its records under out/NAME. Returns per case its name
+/// ("" without cases) and the comparison of its sets, and the gate.
 pub fn run(
     rounds: usize,
     argv: &[String],
     out: Option<&str>,
     cases: &[(String, Vec<String>)],
-) -> Result<Vec<(String, Sets)>> {
+) -> Result<(Cases, Gate)> {
     let usage = || "expected CMD_A :: CMD_B".to_string();
     let i = argv.iter().position(|a| a == "::").ok_or_else(usage)?;
     let arms = [("a", &argv[..i]), ("b", &argv[i + 1..])];
     if arms.iter().any(|a| a.1.is_empty()) {
         return Err(usage());
     }
-    if rounds < MIN_ROUNDS {
+    if rounds < SCREEN_ROUNDS {
         return Err(format!(
-            "--rounds {rounds}: a verdict needs {MIN_ROUNDS} rounds at least"
+            "--rounds {rounds}: ab runs a screen of {SCREEN_ROUNDS} rounds first"
         ));
     }
     let one = [(String::new(), Vec::new())];
@@ -150,49 +183,66 @@ pub fn run(
         }
     }
     let schedule = schedule(rounds, &arms, SEED);
-    for (c, _) in cases {
-        for (arm, _) in &arms {
-            let at =
-                |o: &Vec<(&str, &[String])>| o.iter().position(|x| x.0 == *arm).unwrap_or(0) + 1;
-            let text: String = schedule.iter().map(|o| format!("{}\n", at(o))).collect();
-            let path = dir(c, arm).join(POSITION);
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut done = 0;
+    let stage = |to: usize, screen: Option<f64>| -> Result<Cases> {
+        if let Some(p) = screen {
+            println!(
+                "screen of {done} rounds: p {} at 0%, at most {SCREEN_LEVEL}, so ab runs on to {to} rounds",
+                g(p, 4)
+            );
         }
-    }
-    for (k, order) in schedule.iter().enumerate() {
-        let names: Vec<&str> = order.iter().map(|a| a.0).collect();
-        println!("round {}/{rounds} order {}", k + 1, names.join(" "));
-        for (c, args) in cases {
-            for (arm, cmd) in order {
-                let path = dir(c, arm).join(format!("{k:04}.json"));
-                let all: Vec<&String> = cmd.iter().chain(args).collect();
-                let line = all.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
-                let t = Instant::now();
-                let status = Command::new(all[0])
-                    .args(&all[1..])
-                    .env(rsprobe::RECORD_ENV, &path)
-                    .status();
-                match status {
-                    Ok(s) if s.success() => {}
-                    Ok(s) => return Err(format!("{line}: {s}")),
-                    Err(e) => return Err(format!("{line}: {e}")),
+        for (k, order) in schedule.iter().enumerate().take(to).skip(done) {
+            let names: Vec<&str> = order.iter().map(|a| a.0).collect();
+            println!("round {}/{rounds} order {}", k + 1, names.join(" "));
+            for (c, args) in cases {
+                for (arm, cmd) in order {
+                    let path = dir(c, arm).join(format!("{k:04}.json"));
+                    let all: Vec<&String> = cmd.iter().chain(args).collect();
+                    let line = all.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
+                    let t = Instant::now();
+                    let status = Command::new(all[0])
+                        .args(&all[1..])
+                        .env(rsprobe::RECORD_ENV, &path)
+                        .status();
+                    match status {
+                        Ok(s) if s.success() => {}
+                        Ok(s) => return Err(format!("{line}: {s}")),
+                        Err(e) => return Err(format!("{line}: {e}")),
+                    }
+                    if !path.exists() {
+                        return Err(format!("{line} wrote no record to {}", rsprobe::RECORD_ENV));
+                    }
+                    let case = if c.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{c} ")
+                    };
+                    let ns = t.elapsed().as_nanos() as f64;
+                    println!("round {}/{rounds} {case}{arm:<2} {}", k + 1, time(ns));
                 }
-                if !path.exists() {
-                    return Err(format!("{line} wrote no record to {}", rsprobe::RECORD_ENV));
-                }
-                let case = if c.is_empty() {
-                    String::new()
-                } else {
-                    format!("{c} ")
-                };
-                let ns = t.elapsed().as_nanos() as f64;
-                println!("round {}/{rounds} {case}{arm:<2} {}", k + 1, time(ns));
             }
         }
-    }
+        done = to;
+        let mut out = Vec::new();
+        for (c, _) in cases {
+            let (a, b) = (dir(c, "a"), dir(c, "b"));
+            for (arm, _) in &arms {
+                let at = |o: &Vec<(&str, &[String])>| {
+                    o.iter().position(|x| x.0 == *arm).unwrap_or(0) + 1
+                };
+                let text: String = schedule[..to]
+                    .iter()
+                    .map(|o| format!("{}\n", at(o)))
+                    .collect();
+                let path = dir(c, arm).join(POSITION);
+                std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            let ab = order(&a, &b)?;
+            out.push((c.clone(), compare(&load_set(&[&a])?, &load_set(&[&b])?, ab)));
+        }
+        Ok(out)
+    };
+    let result = staged(rounds, stage)?;
     println!("records in {}", out.display());
-    let sets = cases
-        .iter()
-        .map(|(c, _)| (c.clone(), (dir(c, "a"), dir(c, "b"))));
-    Ok(sets.collect())
+    Ok(result)
 }

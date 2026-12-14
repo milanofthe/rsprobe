@@ -1,6 +1,6 @@
 //! `compare`: two sets of records, node by node and measure by measure.
 
-use crate::constants::{MIN_EFFECT, MIN_ROUNDS};
+use crate::constants::{GATE_LEVEL, GATE_SHARE, MIN_EFFECT, MIN_ROUNDS};
 use crate::fmt::{apart, g, interval, path, ratio};
 use crate::overhead::{corrected, share, Corrected};
 use crate::records::{preorder, union, Nodes, Path, Run};
@@ -10,8 +10,9 @@ use rsprobe::measure::{BUSY, POOL, WALL};
 use rsprobe::units::{self, count, time};
 
 /// A noisy measure at a node: medians in A and B, B/A per pair with its
-/// interval (none with too few pairs or a pair without a positive value),
-/// the verdict and the node's median share of the run in A.
+/// interval and ln(B/A) per pair (none with too few pairs or a pair
+/// without a positive value), the verdict and the node's median share of
+/// the run in A.
 #[derive(Clone, Debug)]
 pub struct Noisy {
     pub path: Path,
@@ -19,25 +20,23 @@ pub struct Noisy {
     pub a: f64,
     pub b: f64,
     pub ratio: Option<(f64, f64, f64)>,
+    pub d: Vec<f64>,
     pub verdict: &'static str,
     pub share: f64,
 }
 
 /// The comparison of two sets: exact measures that differ between the sets
 /// (node, measure, A, B) and within a set (node, measure, set, values),
-/// nodes in one set only, the noisy measures, ln(B/A) of the run's wall
-/// time per pair (none with fewer than MIN_ROUNDS pairs or a pair without a
-/// positive value), the records per set, the pairs, the design of the
-/// analysis, the coverage of its interval at that number of pairs and
-/// whether the pairs are rounds (the records have the same file names in
-/// both sets, as `ab` writes them).
+/// nodes in one set only, the noisy measures, the records per set, the
+/// pairs, the design of the analysis, the coverage of its interval at that
+/// number of pairs and whether the pairs are rounds (the records have the
+/// same file names in both sets, as `ab` writes them).
 #[derive(Clone, Debug, Default)]
 pub struct Comparison {
     pub exact: Vec<(Path, &'static str, f64, f64)>,
     pub nondeterministic: Vec<(Path, &'static str, &'static str, Vec<f64>)>,
     pub structure: Vec<(Path, &'static str)>,
     pub noisy: Vec<Noisy>,
-    pub run: Option<Vec<f64>>,
     pub rounds: (usize, usize),
     pub pairs: usize,
     pub design: Design,
@@ -68,8 +67,8 @@ fn file_name(r: &Run) -> Option<&std::ffi::OsStr> {
 /// a round, and the paired design otherwise. Each noisy measure gets B/A
 /// with the interval of the design ([`Design::ratio`]) and the verdict
 /// slower or faster where the interval lies beyond MIN_EFFECT, each by
-/// itself: a diagnosis, which over many nodes falls somewhere by chance, and
-/// not the gate ([`gate`]). Noisy measures added by the program (`time!`)
+/// itself: a diagnosis, which over many nodes falls somewhere by chance,
+/// and not the gate ([`gate`]). Noisy measures added by the program (`time!`)
 /// are compared as wall, busy and pool are. The share of a node is its
 /// `wall` over the run's wall time, any other measure over the run's thread
 /// time.
@@ -146,6 +145,7 @@ pub fn compare(a: &[Run], b: &[Run], order: Option<Vec<bool>>) -> Comparison {
                 a: ma,
                 b: mb,
                 ratio,
+                d: Vec::new(),
                 verdict,
                 share,
             };
@@ -160,9 +160,7 @@ pub fn compare(a: &[Run], b: &[Run], order: Option<Vec<bool>>) -> Comparison {
                     _ => "within noise",
                 };
                 row.ratio = Some((r, lo, hi));
-                if p.is_empty() && x == WALL {
-                    out.run = Some(va.iter().zip(vb).map(|(a, b)| (b / a).ln()).collect());
-                }
+                row.d = va.iter().zip(vb).map(|(a, b)| (b / a).ln()).collect();
             }
             out.noisy.push(row);
         }
@@ -170,49 +168,158 @@ pub fn compare(a: &[Run], b: &[Run], order: Option<Vec<bool>>) -> Comparison {
     out
 }
 
-/// The gate over the cases of one `ab` run, which share their rounds and
-/// their design: per case the p-value of the hypothesis that the run's
-/// wall time is at most MIN_EFFECT slower, adjusted over the cases by
-/// [`Design::max_t`], and whether the case fails, where p <= [`Design::level`]
-/// at the number of pairs; none for a case without a series of the run.
-/// With one case it fails exactly where the run's verdict is slower. The
-/// verdicts of the nodes do not enter: the gate is one hypothesis per case,
-/// so that its rate of false alarms is that of one test, however many
-/// nodes the records have, and max-T keeps it over the cases.
-pub fn gate(cases: &[&Comparison]) -> Result<Vec<Option<(f64, bool)>>> {
-    let with: Vec<&&Comparison> = cases.iter().filter(|c| c.run.is_some()).collect();
-    let Some(first) = with.first() else {
-        return Ok(vec![None; cases.len()]);
+type Hypothesis = (usize, usize);
+
+/// The verdict of the gate on a case: the smallest adjusted p-value of
+/// its hypotheses, whether it is at most GATE_LEVEL, and the nodes named
+/// by testing down the tree ([`gate`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Verdict {
+    pub p: f64,
+    pub fails: bool,
+    pub named: Vec<Path>,
+}
+
+/// The gate over the cases: passed at the screen of `ab` with the smallest
+/// p-value of the screen ([`crate::ab::staged`]), or per case the verdict
+/// of the test on all rounds, none for a case without hypotheses or where
+/// the rounds cannot reach GATE_LEVEL.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Gate {
+    Screen(f64),
+    Test(Vec<Option<Verdict>>),
+}
+
+impl Gate {
+    /// Whether a case fails.
+    pub fn fails(&self) -> bool {
+        matches!(self, Gate::Test(v) if v.iter().flatten().any(|v| v.fails))
+    }
+}
+
+fn hypotheses(cases: &[&Comparison], keep: impl Fn(usize, &Noisy) -> bool) -> Vec<Hypothesis> {
+    let mut out = Vec::new();
+    for (c, x) in cases.iter().enumerate() {
+        for (i, n) in x.noisy.iter().enumerate() {
+            if n.measure == WALL && !n.d.is_empty() && keep(c, n) {
+                out.push((c, i));
+            }
+        }
+    }
+    out
+}
+
+fn family(cases: &[&Comparison]) -> Vec<Hypothesis> {
+    hypotheses(cases, |_, n| n.path.is_empty() || n.share >= GATE_SHARE)
+}
+
+fn adjusted(cases: &[&Comparison], h: &[Hypothesis], margin: f64) -> Result<Vec<f64>> {
+    let Some(&(first, _)) = h.first() else {
+        return Ok(Vec::new());
     };
-    if with
-        .iter()
-        .any(|c| c.pairs != first.pairs || c.design != first.design)
+    let c = cases[first];
+    if h.iter()
+        .any(|&(k, _)| cases[k].pairs != c.pairs || cases[k].design != c.design)
     {
         return Err("the cases of a gate need the same rounds".into());
     }
-    let series: Vec<Vec<f64>> = with.iter().filter_map(|c| c.run.clone()).collect();
-    let level = first.design.level(first.pairs);
-    let mut p = first.design.max_t(&series, MIN_EFFECT.ln_1p()).into_iter();
-    Ok(cases
+    let d: Vec<Vec<f64>> = h
         .iter()
-        .map(|c| {
-            c.run
-                .as_ref()
-                .and_then(|_| p.next())
-                .map(|p| (p, p <= level))
-        })
-        .collect())
+        .map(|&(k, i)| cases[k].noisy[i].d.clone())
+        .collect();
+    Ok(c.design.max_t(&d, margin))
 }
 
-fn gate_text(gate: Option<(f64, bool)>) -> String {
-    match gate {
-        None => "no verdict".into(),
-        Some((p, fails)) => format!("{} (p {})", if fails { "fails" } else { "passes" }, g(p, 4)),
+/// The p-value of the screen of `ab`: the smallest p-value of the family
+/// by max-T at margin 0; none without hypotheses.
+pub fn screen(cases: &[&Comparison]) -> Result<Option<f64>> {
+    let p = adjusted(cases, &family(cases), 0.0)?;
+    Ok(p.into_iter().reduce(f64::min))
+}
+
+/// The gate over the cases of one `ab` run, which share their rounds and
+/// their design. One max-T ([`Design::max_t`]) over the family of all
+/// cases tests per hypothesis that B/A of the wall time is at most 1 +
+/// MIN_EFFECT, and a case fails where one of its adjusted p-values is at
+/// most GATE_LEVEL, so that the chance of a false gate over all cases and
+/// hypotheses stays at GATE_LEVEL. The nodes are named by testing down the
+/// tree (Meinshausen, Biometrika 95, 2008; Goeman and Solari, Ann. Statist.
+/// 38, 2010): the children of every rejected node join the hypotheses, and
+/// max-T over the larger set runs again until it rejects nothing new.
+/// Nothing below the family is rejected before something in it, so the
+/// descent leaves the verdict of the first test and only adds names, with
+/// the chance of naming a node that is not slower held at GATE_LEVEL.
+pub fn gate(cases: &[&Comparison]) -> Result<Vec<Option<Verdict>>> {
+    let margin = MIN_EFFECT.ln_1p();
+    let start = family(cases);
+    let first = adjusted(cases, &start, margin)?;
+    let reachable = start.first().is_some_and(|&(c, _)| {
+        let c = cases[c];
+        c.design.least_p(c.pairs) <= GATE_LEVEL
+    });
+    if !reachable {
+        return Ok(vec![None; cases.len()]);
     }
+    let (mut active, mut p, mut named) = (start.clone(), first.clone(), Vec::new());
+    loop {
+        let new: Vec<Hypothesis> = active
+            .iter()
+            .zip(&p)
+            .filter(|(h, p)| **p <= GATE_LEVEL && !named.contains(*h))
+            .map(|(h, _)| *h)
+            .collect();
+        if new.is_empty() {
+            break;
+        }
+        let up = |c: usize, n: &Noisy| {
+            new.iter().any(|&(k, i)| {
+                let parent = &cases[k].noisy[i].path;
+                k == c && n.path.len() == parent.len() + 1 && n.path.starts_with(parent)
+            })
+        };
+        let below: Vec<Hypothesis> = hypotheses(cases, up)
+            .into_iter()
+            .filter(|h| !active.contains(h))
+            .collect();
+        active.extend(below);
+        named.extend(new);
+        p = adjusted(cases, &active, margin)?;
+    }
+    let verdict = |c: usize| {
+        let at = start.iter().zip(&first).filter(|(h, _)| h.0 == c);
+        let p = at.map(|(_, p)| *p).reduce(f64::min)?;
+        let named = named.iter().filter(|h| h.0 == c);
+        Some(Verdict {
+            p,
+            fails: p <= GATE_LEVEL,
+            named: named
+                .map(|&(c, i)| cases[c].noisy[i].path.clone())
+                .collect(),
+        })
+    };
+    Ok((0..cases.len()).map(verdict).collect())
 }
 
-/// The comparison as text, with the gate of its run.
-pub fn text(c: &Comparison) -> Result<String> {
+fn gate_text(gate: &Gate, case: usize) -> String {
+    let v = match gate {
+        Gate::Screen(p) => return format!("passes at the screen (p {} at 0%)", g(*p, 4)),
+        Gate::Test(v) => &v[case],
+    };
+    let Some(v) = v else {
+        return "no verdict".into();
+    };
+    let at: Vec<String> = v.named.iter().map(path).collect();
+    format!(
+        "{} (p {}){}{}",
+        if v.fails { "fails" } else { "passes" },
+        g(v.p, 4),
+        if at.is_empty() { "" } else { " at " },
+        at.join(", ")
+    )
+}
+
+/// The comparison as text, with the gate.
+pub fn text(c: &Comparison, gate: &Gate) -> String {
     let mut out = vec![
         format!(
             "A {} records, B {} records, {} pairs {}.",
@@ -270,9 +377,9 @@ pub fn text(c: &Comparison) -> Result<String> {
             n.verdict
         ));
     }
-    out.push(format!("gate: {}", gate_text(gate(&[c])?[0])));
-    out.push(rule(c, 1));
-    Ok(out.join("\n"))
+    out.push(format!("gate: {}", gate_text(gate, 0)));
+    out.push(rule(&[c]));
+    out.join("\n")
 }
 
 fn method(c: &Comparison) -> String {
@@ -298,7 +405,10 @@ fn method(c: &Comparison) -> String {
     )
 }
 
-fn rule(c: &Comparison, cases: usize) -> String {
+fn rule(cases: &[&Comparison]) -> String {
+    let Some(c) = cases.first() else {
+        return String::new();
+    };
     let (test, patterns) = match &c.design {
         Design::Paired => (
             "signed-rank",
@@ -309,22 +419,32 @@ fn rule(c: &Comparison, cases: usize) -> String {
             "assignments of the rounds to the orders".into(),
         ),
     };
-    let over = match cases {
+    let over = match cases.len() {
         1 => String::new(),
-        k => format!(", adjusted over the {k} cases by max-T over the {patterns}"),
+        k => format!(" of the {k} cases"),
+    };
+    let least = c.design.least_p(c.pairs);
+    let none = match least > GATE_LEVEL {
+        true => format!(
+            "; {} pairs give p-values of {} at the least, so the gate gives no verdict",
+            c.pairs,
+            g(least, 4)
+        ),
+        false => String::new(),
     };
     format!(
-        "gate rule: fails where the run's wall time is slower by more than {}%, by the {test} test of that interval at p <= {}{over}; the nodes do not enter",
+        "gate rule: fails where the wall time of the run or of a node of at least {}% of the run in A is slower by more than {}%, at p <= {} by max-T over the {} hypotheses{over} with the {test} statistic over the {patterns}; below a failing node its children are tested in turn and named{none}",
+        g(100.0 * GATE_SHARE, 6),
         g(100.0 * MIN_EFFECT, 6),
-        g(c.design.level(c.pairs), 4),
+        g(GATE_LEVEL, 4),
+        family(cases).len(),
     )
 }
 
 /// One line per (name, comparison): the run's wall time (the root's) with
 /// its verdict, the number of exact differences and the gate over the
 /// cases.
-pub fn table(cases: &[(String, Comparison)]) -> Result<String> {
-    let gates = gate(&cases.iter().map(|c| &c.1).collect::<Vec<_>>())?;
+pub fn table(cases: &[(String, Comparison)], gate: &Gate) -> String {
     let mut out = vec![
         format!(
             "run wall time, median over records; {}:",
@@ -335,7 +455,7 @@ pub fn table(cases: &[(String, Comparison)]) -> Result<String> {
             "case", "A", "B", "B/A", "interval", "verdict", "exact"
         ),
     ];
-    for ((n, c), gate) in cases.iter().zip(gates) {
+    for (k, (n, c)) in cases.iter().enumerate() {
         let run = c
             .noisy
             .iter()
@@ -350,11 +470,9 @@ pub fn table(cases: &[(String, Comparison)]) -> Result<String> {
             ratio(r.map(|r| r.0)),
             interval(r.map(|r| (r.1, r.2))),
             c.exact.len() + c.structure.len(),
-            gate_text(gate)
+            gate_text(gate, k)
         ));
     }
-    if let Some((_, c)) = cases.first() {
-        out.push(rule(c, cases.len()));
-    }
-    Ok(out.join("\n"))
+    out.push(rule(&cases.iter().map(|c| &c.1).collect::<Vec<_>>()));
+    out.join("\n")
 }

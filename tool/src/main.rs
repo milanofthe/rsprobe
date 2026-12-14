@@ -11,9 +11,11 @@ Reads rsprobe run records; a set of records is a record file or a directory of t
       the tree with corrected times; over several records the medians
   compare A B
       two sets of records, record i of A paired with record i of B in name order
-      (a round of ab); exit 1 when the run's wall time fails the gate
+      (a round of ab); exit 1 when the wall time of the run or of a large node
+      fails the gate
   ab --rounds N [--out DIR] [--case NAME=ARGS]... -- CMD_A :: CMD_B
-      run two commands alternately for N rounds, then compare their records by round
+      run two commands alternately for a screen of rounds and on to N where it
+      does not pass, then compare their records by round
   scale RECORD... (--by PARAM [--threads] | --by-measure NAME)
       records over a run parameter: a fit per node, or speedup over a thread count
   critical TRACE [--node PATH] [--depth N]
@@ -171,13 +173,16 @@ fn run(argv: &[String]) -> Result<i32> {
 }
 
 fn gate(ab: bool, argv: &[String]) -> Result<i32> {
-    let (sets, a) = match ab {
+    let (cs, gate, table) = match ab {
         false => {
             let a = Args::parse(argv, &[], false)?;
             let [x, y] = &a.pos[..] else {
                 return Err("expected the sets A and B".into());
             };
-            (vec![(String::new(), (x.into(), y.into()))], a)
+            let order = ab::order(std::path::Path::new(x), std::path::Path::new(y))?;
+            let c = compare::compare(&load_set(&[x])?, &load_set(&[y])?, order);
+            let gate = compare::Gate::Test(compare::gate(&[&c])?);
+            (vec![(String::new(), c)], gate, false)
         }
         true => {
             let a = Args::parse(argv, &["--rounds=", "--out=", "--case="], true)?;
@@ -186,26 +191,16 @@ fn gate(ab: bool, argv: &[String]) -> Result<i32> {
                 .into_iter()
                 .map(ab::case)
                 .collect::<Result<_>>()?;
-            (
-                ab::run(a.int("--rounds", None)?, &a.pos, a.one("--out"), &cases)?,
-                a,
-            )
+            let rounds = a.int("--rounds", None)?;
+            let (cs, gate) = ab::run(rounds, &a.pos, a.one("--out"), &cases)?;
+            (cs, gate, !cases.is_empty())
         }
     };
-    let mut cs = Vec::new();
-    for (n, (x, y)) in sets {
-        let order = ab::order(&x, &y)?;
-        cs.push((
-            n,
-            compare::compare(&load_set(&[&x])?, &load_set(&[&y])?, order),
-        ));
+    match table {
+        true => println!("{}", compare::table(&cs, &gate)),
+        false => println!("{}", compare::text(&cs[0].1, &gate)),
     }
-    match ab && !a.all("--case").is_empty() {
-        true => println!("{}", compare::table(&cs)?),
-        false => println!("{}", compare::text(&cs[0].1)?),
-    }
-    let gate = compare::gate(&cs.iter().map(|c| &c.1).collect::<Vec<_>>())?;
-    Ok(gate.iter().any(|g| g.is_some_and(|g| g.1)) as i32)
+    Ok(gate.fails() as i32)
 }
 
 fn main() {

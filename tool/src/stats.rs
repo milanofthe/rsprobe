@@ -235,11 +235,19 @@ impl Design {
         }
     }
 
-    /// The one-sided level of the verdict slower at n pairs, (1 -
-    /// coverage) / 2: 2.44 percent paired at 10 pairs, 1.59 as a crossover
-    /// of 5 and 5 rounds.
-    pub fn level(&self, n: usize) -> f64 {
-        (1.0 - self.coverage(n)) / 2.0
+    /// The smallest p-value that [`Design::max_t`] can give at n pairs where
+    /// it enumerates: one over the number of rearrangements, 2^-n paired and
+    /// 1 / C(n, m) as a crossover with m rounds AB (1/32 at 5 pairs, 1/70 as
+    /// a crossover of 4 and 4 rounds, 1/252 of 5 and 5).
+    pub fn least_p(&self, n: usize) -> f64 {
+        enumerated_rearrangements(n, self.labels()).map_or(0.0, |c| 1.0 / c as f64)
+    }
+
+    fn labels(&self) -> Option<usize> {
+        match self {
+            Design::Paired => None,
+            Design::Crossover(ab) => Some(ab.iter().filter(|x| **x).count()),
+        }
     }
 
     /// Adjusted p-values of H hypotheses on the same rounds, each that B/A
@@ -255,7 +263,7 @@ impl Design {
     /// BA with c = ln(second/first), that of Mann-Whitney. The maximum over the
     /// hypotheses keeps the dependence between them, which comes from the
     /// rounds they share. With one hypothesis the p-value is that of the
-    /// exact test, so that p <= [`Design::level`] where the lower end of the
+    /// exact test, so that p <= (1 - coverage) / 2 where the lower end of the
     /// interval of [`Design::ratio`] lies above exp(margin). The
     /// rearrangements are enumerated where there are at most EXACT_PATTERNS
     /// of them (all flips of 20 rounds, all assignments of 22 rounds to two
@@ -295,10 +303,22 @@ impl Design {
                         .collect()
                 };
                 let h: Vec<_> = d.iter().map(|d| ranked(u(d), false)).collect();
-                max_t(&h, ab, Some(ab.iter().filter(|x| **x).count()))
+                max_t(&h, ab, self.labels())
             }
         }
     }
+}
+
+fn enumerated_rearrangements(n: usize, labels: Option<usize>) -> Option<u64> {
+    match labels {
+        None => (n < 64).then(|| 1u64 << n),
+        Some(k) => (0..k)
+            .try_fold(1u128, |c, i| {
+                c.checked_mul((n - i) as u128).map(|c| c / (i + 1) as u128)
+            })
+            .and_then(|c| u64::try_from(c).ok()),
+    }
+    .filter(|&c| n < 64 && c <= EXACT_PATTERNS)
 }
 
 fn max_t(h: &[Vec<(f64, bool)>], observed: &[bool], labels: Option<usize>) -> Vec<f64> {
@@ -320,17 +340,8 @@ fn max_t(h: &[Vec<(f64, bool)>], observed: &[bool], labels: Option<usize>) -> Ve
             hits[k] += (top >= *o) as u64;
         }
     };
-    let enumerable = match labels {
-        None => (n < 64).then(|| 1u64 << n),
-        Some(k) => (0..k)
-            .try_fold(1u128, |c, i| {
-                c.checked_mul((n - i) as u128).map(|c| c / (i + 1) as u128)
-            })
-            .and_then(|c| u64::try_from(c).ok()),
-    }
-    .filter(|&c| n < 64 && c <= EXACT_PATTERNS);
     let mut g = vec![false; n];
-    if let Some(count) = enumerable {
+    if let Some(count) = enumerated_rearrangements(n, labels) {
         let masks: Box<dyn Iterator<Item = u64>> = match labels {
             None => Box::new(0..1u64 << n),
             Some(k) => Box::new(

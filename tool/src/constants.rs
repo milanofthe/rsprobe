@@ -22,6 +22,60 @@ pub const MIN_EFFECT: f64 = 0.01;
 /// (Rigorous benchmarking in reasonable time, ISMM 2013) recommend.
 pub const MIN_ROUNDS: usize = 5;
 
+/// The measurement behind the four constants of the gate below: 920 A/A
+/// rounds of ab with byte copies of one binary as the two arms (rsprobe#50,
+/// package 4.2b), 460 on gauss (Threadripper 9980X, 12 of 128 CPUs, the
+/// rest used by others), 320 on runge and 140 on kutta (12-CPU EPYC-Milan
+/// VMs, reserved whole), with B scaled at one node or at the run. The
+/// workloads are rslab `phases laplace3d 30` at 1 and 12 threads as one
+/// gate over two cases, the same at trace level with 89 nodes, and rsdag
+/// `scale --gates 2400`, which makes nine pools of workload and machine.
+/// Rates are shares of 2000 resampled A/A sets and of 400 sets per
+/// slowdown. The sample separates a false-gate rate of 1 percent from 3
+/// percent at 10 rounds only (276 disjoint sets); at 32 rounds the bound
+/// rests on the exact level of the test. On kutta and on the rsdag
+/// workload no rule with a bounded rate found a run that is 3 percent
+/// slower in 0.90 of the sets within 32 rounds.
+///
+/// GATE_LEVEL: the chance that the gate fails where no hypothesis of its
+/// family is slower by more than MIN_EFFECT, over all cases and
+/// hypotheses. It is the callers' requirement of at most 1 to 2 percent
+/// of false gates (rslab#373, rsdag#287 through rsprobe#50), at its lower
+/// end; it is fixed and not tied to the coverage of the printed interval.
+/// At 1 percent the two stages of ab gave false gates in at most 0.2
+/// percent of the resampled sets of any pool and in none of 84 disjoint
+/// sets of 32 rounds; at 2 percent they found a run 3 percent slower in
+/// 0.01 to 0.13 more of the sets.
+pub const GATE_LEVEL: f64 = 0.01;
+
+/// Median share of the run's wall time in A from which the wall time of
+/// a node enters the gate as a hypothesis next to the run's. With this
+/// share, max-T over 32 rounds found a node of 25 percent or more that is 5
+/// percent slower in 0.92 to 1.00 of the sets (rslab, both workloads, all
+/// three machines), where the run alone found it in 0.02 to 0.93, and a
+/// run 3 percent slower in 0.38 to 0.99, where every node of 5 percent or
+/// more found it in 0.30 to 0.99 and the depth-1 nodes of 5 percent or
+/// more found a node of 25 percent in 0.51 to 1.00. A slower node below
+/// the share moves the gate only through its ancestors.
+pub const GATE_SHARE: f64 = 0.25;
+
+/// Rounds of the first stage of ab, the screen. With SCREEN_LEVEL, ab
+/// stopped after the screen in enough of the A/A sets to run 12.1 to 15.5
+/// rounds per arm on average instead of 32, and the two stages found the
+/// node of 25 percent in 0.86 to 1.00 and the run 3 percent slower in 0.36
+/// to 0.99 of the sets, against 0.92 to 1.00 and 0.38 to 0.99 for 32
+/// rounds in one stage. 10 rounds hold 5 of each order, the fewest at
+/// which the crossover tests at GATE_LEVEL (1 of 252 assignments).
+pub const SCREEN_ROUNDS: usize = 10;
+
+/// The screen passes the gate where the max-T p-value of the family at
+/// margin 0 on the SCREEN_ROUNDS rounds lies above this level, and ab runs
+/// on to all rounds otherwise. The rate of false gates stays at most
+/// GATE_LEVEL for any screen, because the gate fails only where the test
+/// on all rounds rejects; the screen level sets the cost and the power,
+/// with the numbers at SCREEN_ROUNDS.
+pub const SCREEN_LEVEL: f64 = 0.2;
+
 /// A node is marked when the estimated scope cost exceeds this share of its
 /// recorded time: beyond it the corrected time is set mostly by the
 /// calibration constants, not by the measurement.
@@ -48,7 +102,7 @@ pub const SEED: u64 = 1;
 /// flips of 20 rounds, and all assignments of 22 rounds to two orders of 11
 /// are 705,432. The 2^20 flips take 64 to 67 ms per hypothesis on one core
 /// of a Threadripper 9980X (1, 4 and 10 hypotheses), which keeps compare
-/// interactive at the round counts of ab in use (5 to 20).
+/// interactive where the gate tests down the tree with a few such steps.
 pub const EXACT_PATTERNS: u64 = 1 << 20;
 
 /// Patterns drawn above EXACT_PATTERNS. The p-value (1 + hits) / (1 +

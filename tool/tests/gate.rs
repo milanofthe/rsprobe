@@ -1,20 +1,27 @@
 //! The gate and the designs of compare on synthetic sets with known
-//! answers: the crossover removes a position effect exactly, the gate of one
-//! case is the verdict of the run, max-T agrees with an enumeration by hand
-//! and with the exact signed-rank tail (26 rounds are above the enumerated
-//! patterns and test the drawn ones), and over several cases at the
-//! boundary of the null the gate fails at most at its level. The sets are
-//! rounds as `ab` writes them, in blocks of AB and BA: per round a factor
-//! that both runs share, the run in the second position slower, B slower
-//! than A by a shift, lognormal noise per run; the run is `work` (90
-//! percent) and `rest`.
+//! answers: the crossover removes a position effect exactly, max-T agrees
+//! with an enumeration by hand and with the exact signed-rank tail (26
+//! rounds are above the enumerated patterns and test the drawn ones), over
+//! several cases and hypotheses at the boundary of the null the gate fails
+//! at most at its level, a slower node of the family fails the gate and is
+//! named, a slower node below the share does not fail it and keeps its
+//! verdict in the table, and `ab` stops after the screen or decides on all
+//! rounds. The sets are rounds as `ab` writes them, in blocks of AB and BA:
+//! per round a factor that both runs share, the run in the second position
+//! slower, lognormal noise per node and run. The run is `big` (40 percent,
+//! of it `big/leaf` 30 and `big/other` 10), `small` (10) and `rest` (50),
+//! so that the family of the gate is the run, `big`, `big/leaf` and `rest`.
 
 mod common;
 
 use common::constants::{MANN_WHITNEY, ROUND_OFF, STANDARD_ERRORS};
 use common::{close, Gauss, Hand};
-use rsprobe_tool::compare::{compare, gate, Comparison};
-use rsprobe_tool::constants::{MIN_EFFECT, PATTERN_DRAWS};
+use rsprobe_tool::ab::{staged, Cases};
+use rsprobe_tool::compare::{compare, gate, text, Comparison, Gate, Verdict};
+use rsprobe_tool::constants::{
+    GATE_LEVEL, GATE_SHARE, MIN_EFFECT, PATTERN_DRAWS, SCREEN_LEVEL, SCREEN_ROUNDS,
+};
+use rsprobe_tool::fmt::path;
 use rsprobe_tool::stats::{crossover_ratio, mann_whitney, paired_ratio, Design};
 use rsprobe_tool::Run;
 
@@ -22,24 +29,46 @@ fn orders(n: usize) -> Vec<bool> {
     (0..n).map(|k| (k / 2 + k) % 2 == 0).collect()
 }
 
-fn rounds(n: usize, shift: f64, second: f64, noise: f64, g: &mut Gauss) -> [Vec<Run>; 2] {
+const LEAF_SHARES: [(&str, f64); 4] = [
+    ("big/leaf", 0.3),
+    ("big/other", 0.1),
+    ("small", 0.1),
+    ("rest", 0.5),
+];
+
+fn rounds(
+    n: usize,
+    slower: &[(&str, f64)],
+    second: f64,
+    noise: f64,
+    g: &mut Gauss,
+) -> [Vec<Run>; 2] {
     let ab = orders(n);
     let mut sets = [Vec::new(), Vec::new()];
     for (k, &a_first) in ab.iter().enumerate() {
         let round = g.draw(0.0, 0.05).exp();
         for (arm, set) in sets.iter_mut().enumerate() {
             let is_second = (arm == 1) == a_first;
-            let f = (1.0 + if arm == 1 { shift } else { 0.0 })
-                * (1.0 + if is_second { second } else { 0.0 });
-            let mut t =
-                |share: f64| (share * 1e6 * round * f * g.draw(0.0, noise).exp()).round() as u64;
-            let (work, rest) = (t(0.9), t(0.1));
+            let v: Vec<u64> = LEAF_SHARES
+                .iter()
+                .map(|(name, share)| {
+                    let shift = slower.iter().find(|s| s.0 == *name).map_or(0.0, |s| s.1);
+                    let f = (1.0 + if arm == 1 { shift } else { 0.0 })
+                        * (1.0 + if is_second { second } else { 0.0 });
+                    (share * 1e6 * round * f * g.draw(0.0, noise).exp()).round() as u64
+                })
+                .collect();
+            let node = |w: u64| [("calls", 1), ("wall", w)];
+            let (leaf, other, small, rest) = (node(v[0]), node(v[1]), node(v[2]), node(v[3]));
             set.push(Hand::default().run(
                 &format!("{k:04}.json"),
                 &[
-                    (&[], &[("wall", work + rest)]),
-                    (&["work"], &[("calls", 1), ("wall", work)]),
-                    (&["rest"], &[("calls", 1), ("wall", rest)]),
+                    (&[], &[("wall", v.iter().sum())]),
+                    (&["big"], &node(v[0] + v[1])),
+                    (&["big", "leaf"], &leaf),
+                    (&["big", "other"], &other),
+                    (&["small"], &small),
+                    (&["rest"], &rest),
                 ],
             ));
         }
@@ -47,12 +76,12 @@ fn rounds(n: usize, shift: f64, second: f64, noise: f64, g: &mut Gauss) -> [Vec<
     sets
 }
 
-fn run_verdict(c: &Comparison) -> &'static str {
-    let run = c
-        .noisy
-        .iter()
-        .find(|r| r.path.is_empty() && r.measure == "wall");
-    run.unwrap().verdict
+fn verdict(c: &Comparison) -> Verdict {
+    gate(&[c]).unwrap()[0].clone().unwrap()
+}
+
+fn named(v: &Verdict) -> Vec<String> {
+    v.named.iter().map(path).collect()
 }
 
 #[test]
@@ -89,32 +118,47 @@ fn the_design_follows_the_order_and_the_round_count() {
 }
 
 #[test]
-fn the_gate_of_one_case_is_the_verdict_of_the_run() {
+fn a_slower_node_of_the_family_fails_the_gate_and_the_descent_names_it() {
     let mut g = Gauss::new(1);
-    let (mut fails, mut seen) = (0, 0);
-    for k in 0..300 {
-        let shift = [0.0, 0.02, 0.05][k % 3];
-        let n = [5, 8, 10][k / 3 % 3];
-        let [a, b] = rounds(n, shift, 0.03, 0.03, &mut g);
-        for order in [None, Some(orders(n))] {
-            let c = compare(&a, &b, order);
-            let (_, fail) = gate(&[&c]).unwrap()[0].unwrap();
-            assert_eq!(fail, run_verdict(&c) == "slower", "{k} {:?}", c.design);
-            fails += fail as usize;
-            seen += 1;
+    let in_family = ("big/leaf", 0.10, ["(run)", "big", "big/leaf"]);
+    let below_big = ("big/other", 0.30, ["(run)", "big", "big/other"]);
+    for (node, shift, path) in [in_family, below_big] {
+        let [a, b] = rounds(12, &[(node, shift)], 0.0, 0.005, &mut g);
+        for order in [None, Some(orders(12))] {
+            let c = compare(&a, &b, order.clone());
+            assert_eq!(
+                c.design == Design::Paired,
+                order.is_none(),
+                "sets without positions are paired"
+            );
+            let v = verdict(&c);
+            assert!(v.fails && v.p <= GATE_LEVEL, "{v:?}");
+            assert_eq!(named(&v), path, "{:?}", c.design);
         }
     }
-    assert!(0 < fails && fails < seen, "both verdicts occur");
+}
+
+#[test]
+fn a_slower_node_below_the_share_does_not_fail_the_gate_but_is_shown() {
+    let mut g = Gauss::new(2);
+    let [a, b] = rounds(12, &[("small", 0.08)], 0.0, 0.005, &mut g);
+    let c = compare(&a, &b, Some(orders(12)));
+    let v = verdict(&c);
+    assert!(!v.fails && v.named.is_empty(), "{v:?}");
+    let shown = text(&c, &Gate::Test(vec![Some(v)]));
+    let row = shown.lines().find(|l| l.trim_start().starts_with("small "));
+    assert!(row.is_some_and(|r| r.contains(" wall ") && r.ends_with("slower")));
+    assert!(shown.contains("gate: passes"));
 }
 
 #[test]
 fn a_repeated_case_costs_nothing() {
-    let mut g = Gauss::new(2);
+    let mut g = Gauss::new(3);
     for order in [None, Some(orders(10))] {
-        let [a, b] = rounds(10, 0.04, 0.03, 0.03, &mut g);
+        let [a, b] = rounds(10, &[("rest", 0.04)], 0.03, 0.01, &mut g);
         let c = compare(&a, &b, order);
-        let one = gate(&[&c]).unwrap()[0];
-        assert_eq!(gate(&[&c, &c]).unwrap(), [one, one]);
+        let one = verdict(&c);
+        assert_eq!(gate(&[&c, &c]).unwrap(), [Some(one.clone()), Some(one)]);
     }
 }
 
@@ -170,7 +214,7 @@ fn by_hand(d: &[Vec<f64>], design: &Design) -> Vec<f64> {
 
 #[test]
 fn max_t_agrees_with_an_enumeration_by_hand() {
-    let mut g = Gauss::new(3);
+    let mut g = Gauss::new(4);
     for design in [Design::Paired, Design::Crossover(orders(8))] {
         for _ in 0..20 {
             let d: Vec<Vec<f64>> = (0..3)
@@ -199,7 +243,7 @@ fn signed_rank_tail(n: usize, w: f64) -> f64 {
 
 #[test]
 fn max_t_of_one_hypothesis_is_the_exact_tail() {
-    let mut g = Gauss::new(4);
+    let mut g = Gauss::new(5);
     let m = MIN_EFFECT.ln_1p();
     for n in [10, 26] {
         let d: Vec<f64> = (0..n).map(|_| g.draw(0.015, 0.01)).collect();
@@ -219,26 +263,94 @@ fn max_t_of_one_hypothesis_is_the_exact_tail() {
 }
 
 #[test]
-fn over_cases_at_the_boundary_the_gate_fails_at_most_at_its_level() {
+fn over_cases_and_hypotheses_at_the_boundary_the_gate_fails_at_most_at_its_level() {
     const SETS: usize = 1000;
     const CASES: usize = 4;
-    let mut g = Gauss::new(5);
-    for (order, n) in [(false, 10), (true, 10)] {
+    let boundary: Vec<(&str, f64)> = LEAF_SHARES.iter().map(|l| (l.0, MIN_EFFECT)).collect();
+    let mut g = Gauss::new(6);
+    for order in [false, true] {
         let mut alarms = 0;
-        let mut level = 0.0;
         for _ in 0..SETS {
             let cs: Vec<Comparison> = (0..CASES)
                 .map(|_| {
-                    let [a, b] = rounds(n, MIN_EFFECT, 0.03, 0.03, &mut g);
-                    compare(&a, &b, order.then(|| orders(n)))
+                    let [a, b] = rounds(SCREEN_ROUNDS, &boundary, 0.03, 0.03, &mut g);
+                    compare(&a, &b, order.then(|| orders(SCREEN_ROUNDS)))
                 })
                 .collect();
-            level = cs[0].design.level(n);
             let gs = gate(&cs.iter().collect::<Vec<_>>()).unwrap();
-            alarms += gs.iter().any(|x| x.unwrap().1) as usize;
+            assert!(
+                gs.iter()
+                    .all(|v| v.as_ref().is_some_and(|v| v.p.is_finite())),
+                "every case has a verdict"
+            );
+            alarms += gs.iter().flatten().any(|v| v.fails) as usize;
         }
         let rate = alarms as f64 / SETS as f64;
-        let bound = level + STANDARD_ERRORS * (level * (1.0 - level) / SETS as f64).sqrt();
+        let bound =
+            GATE_LEVEL + STANDARD_ERRORS * (GATE_LEVEL * (1.0 - GATE_LEVEL) / SETS as f64).sqrt();
         assert!(rate <= bound, "crossover {order}: {rate} above {bound}");
     }
+}
+
+fn hypotheses(c: &Comparison) -> usize {
+    let run = c
+        .noisy
+        .iter()
+        .filter(|n| n.measure == "wall" && !n.d.is_empty());
+    run.filter(|n| n.path.is_empty() || n.share >= GATE_SHARE)
+        .count()
+}
+
+fn staged_on(rounds: usize, a: &[Run], b: &[Run]) -> (Vec<(usize, Option<f64>)>, Cases, Gate) {
+    let mut asked = Vec::new();
+    let (cs, gate) = staged(rounds, |n, screen| {
+        asked.push((n, screen));
+        Ok(vec![(
+            String::new(),
+            compare(&a[..n], &b[..n], Some(orders(n))),
+        )])
+    })
+    .unwrap();
+    (asked, cs, gate)
+}
+
+#[test]
+fn ab_passes_after_the_screen_or_decides_on_all_rounds() {
+    const ROUNDS: usize = 32;
+    let mut g = Gauss::new(7);
+    let faster = rounds(ROUNDS, &[("rest", -0.05)], 0.03, 0.01, &mut g);
+    let (asked, cs, gate) = staged_on(ROUNDS, &faster[0], &faster[1]);
+    assert_eq!(
+        asked,
+        [(SCREEN_ROUNDS, None)],
+        "a faster B ends at the screen"
+    );
+    assert_eq!(cs[0].1.pairs, SCREEN_ROUNDS);
+    assert!(matches!(gate, Gate::Screen(p) if p > SCREEN_LEVEL) && !gate.fails());
+
+    let slower = rounds(ROUNDS, &[("big/leaf", 0.05)], 0.03, 0.01, &mut g);
+    let (asked, cs, gate) = staged_on(ROUNDS, &slower[0], &slower[1]);
+    assert_eq!(asked.len(), 2, "a slower B runs on");
+    assert!(asked[1].0 == ROUNDS && asked[1].1.is_some_and(|p| p <= SCREEN_LEVEL));
+    assert_eq!(cs[0].1.pairs, ROUNDS);
+    assert_eq!(hypotheses(&cs[0].1), 4, "the run, big, big/leaf and rest");
+    assert!(gate.fails());
+
+    let within = rounds(ROUNDS, &[("rest", MIN_EFFECT / 2.0)], 0.03, 0.002, &mut g);
+    let (asked, cs, gate) = staged_on(ROUNDS, &within[0], &within[1]);
+    assert_eq!(asked.len(), 2, "slower than A, so the screen does not pass");
+    assert_eq!(cs[0].1.pairs, ROUNDS);
+    assert!(
+        matches!(&gate, Gate::Test(v) if v[0].as_ref().is_some_and(|v| !v.fails)),
+        "within the margin on all rounds: {gate:?}"
+    );
+
+    let (asked, cs, gate) = staged_on(SCREEN_ROUNDS, &slower[0], &slower[1]);
+    assert_eq!(
+        asked,
+        [(SCREEN_ROUNDS, None)],
+        "no rounds beyond the screen"
+    );
+    assert_eq!(cs[0].1.pairs, SCREEN_ROUNDS);
+    assert!(matches!(gate, Gate::Test(_)));
 }

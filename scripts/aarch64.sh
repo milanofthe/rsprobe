@@ -18,5 +18,5 @@ for f in "" on alloc; do
     run cargo test --no-fail-fast --features "$f"
 done
 echo "== tests/ab.rs and tests/roundtrip.rs of the tool skipped: they start $target binaries, which qemu-user runs only where it is registered in binfmt_misc"
-run cargo test --no-fail-fast -p rsprobe-tool --lib --bins --test compare --test critical --test report --test scale
+run cargo test --no-fail-fast -p rsprobe-tool --lib --bins --test compare --test critical --test gate --test report --test scale
 echo "== aarch64 green"
