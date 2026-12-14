@@ -227,6 +227,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(calibrated(), counter::usable(), "the counter where usable");
+        println!("counter {}, after {:?}", calibrated(), origin.elapsed());
         for interval in [0, 1, 100, 2000].map(Duration::from_millis) {
             let start = change(now, system);
             std::thread::sleep(interval);

@@ -13,7 +13,7 @@ Every call site carries a level and the context a threshold, the same one for me
 What it holds to:
 
 - No required dependency. It builds for wasm32 without an import; the host supplies the clock (`rsprobe::set_clock`).
-- One clock for every crate on it: `rsprobe::now` and `rsprobe::Instant`.
+- One clock for every crate on it: `rsprobe::now` and `rsprobe::Instant`. On x86-64 under Linux and Windows it reads the processor's counter where the operating system keeps its own clock on that counter, calibrated against the system clock to 1 ppm, and the system clock elsewhere.
 - No allocation on the measured path and no background thread.
 - The cost of a scope is calibrated per run and stored with it, so reported times have it subtracted and its share is known.
 - A context per problem instead of process globals. A thread pool hands the current scope to its tasks, so work on a worker is reported under the scope that started it, with the time on the calling thread and the time on workers apart.
