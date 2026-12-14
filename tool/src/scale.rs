@@ -6,7 +6,7 @@ use crate::fmt::{g, path};
 use crate::overhead::corrected;
 use crate::records::{median_nodes, preorder, union, Nodes, Path, Run, Set, Values};
 use crate::report::BUILTIN;
-use crate::stats::{karp_flatt, local_exponent, power_fit};
+use crate::stats::{local_exponent, power_fit};
 use crate::Result;
 use rsprobe::measure::{CALLS, POOL, WALL};
 use rsprobe::units::{share, time};
@@ -169,21 +169,33 @@ pub fn by_measure(runs: &[Run], unit: &str) -> ByMeasure {
     out
 }
 
-/// Node, t, wall, speedup, efficiency, serial fraction, waiting share.
-pub type SpeedRow = (Path, f64, f64, f64, f64, f64, Option<f64>);
+/// Node, t, wall, speedup, efficiency, and where tasks ran in the node's
+/// subtree its idle and inflation shares.
+pub type SpeedRow = (Path, f64, f64, f64, f64, Option<(f64, f64)>);
 
 /// Speedup per node over a thread count: the smallest count t0, and (node,
-/// t, wall, speedup, efficiency, serial fraction, waiting share).
+/// t, wall, speedup, efficiency, idle and inflation).
 #[derive(Clone, Debug)]
 pub struct Threads {
     pub t0: f64,
     pub rows: Vec<SpeedRow>,
 }
 
+fn work(nodes: &Nodes, p: &Path, wall: f64) -> f64 {
+    let pool = nodes.iter().filter(|(k, _)| k.starts_with(p));
+    wall + pool.map(|(_, v)| v.get(POOL)).sum::<f64>()
+}
+
 /// Per node timed on the calling thread and per thread count t above the
-/// smallest t0: speedup S = T(t0)/T(t), efficiency S t0/t, the Karp-Flatt
-/// serial fraction of S on t/t0, and the waiting share 1 - pool/(t wall)
-/// where the node has tasks. T is the corrected wall time.
+/// smallest t0, with T the corrected wall time: speedup S = T(t0)/T(t) and
+/// efficiency S t0/t. Where the node's subtree has tasks at t, its work
+/// W(t) is T plus the pool of the subtree, the spans of the tasks that other
+/// threads ran for it, so that a task that waits inside itself counts the
+/// wait as work. With t counting the calling thread, t T = W(t0) + idle +
+/// inflation (Acar, Chargueraud and Rainey, arXiv:1709.03767): the idle share
+/// (t T - W(t)) / (t T), the time in which no thread ran work of the node,
+/// and the inflation share (W(t) - W(t0)) / (t T), the work the node took
+/// beyond that at t0. At t0 = 1 the two add up to 1 - efficiency.
 pub fn threads(runs: &[Run], by: &str) -> Result<Threads> {
     let pts = points(runs, by)?;
     if pts.len() < 2 {
@@ -192,28 +204,18 @@ pub fn threads(runs: &[Run], by: &str) -> Result<Threads> {
     let (t0, base) = &pts[0];
     let mut rows = Vec::new();
     for p in preorder(&base.keys) {
-        let b = &base.get(&p).cloned().unwrap_or_default();
-        if b.get(WALL) <= 0.0 {
+        let b = base.get(&p).map_or(0.0, |v| v.get(WALL));
+        if b <= 0.0 {
             continue;
         }
+        let w0 = work(base, &p, b);
         for (t, nodes) in &pts[1..] {
-            let Some(v) = nodes
-                .get(&p)
-                .filter(|v| !v.0.is_empty() && v.get(WALL) > 0.0)
-            else {
+            let Some(w) = nodes.get(&p).map(|v| v.get(WALL)).filter(|&w| w > 0.0) else {
                 continue;
             };
-            let s = b.get(WALL) / v.get(WALL);
-            let wait = (v.get(POOL) > 0.0).then(|| 1.0 - v.get(POOL) / (t * v.get(WALL)));
-            rows.push((
-                p.clone(),
-                *t,
-                v.get(WALL),
-                s,
-                s * t0 / t,
-                karp_flatt(s, t / t0),
-                wait,
-            ));
+            let (s, held, done) = (b / w, t * w, work(nodes, &p, w));
+            let split = (done > w).then(|| ((held - done) / held, (done - w0) / held));
+            rows.push((p.clone(), *t, w, s, s * t0 / t, split));
         }
     }
     Ok(Threads { t0: *t0, rows })
@@ -277,20 +279,30 @@ pub fn text_threads(runs: &[Run], by: &str) -> Result<String> {
             g(t.t0, 6)
         ),
         format!(
-            "  {:<32} {by:>7} {:>10} {:>8} {:>10} {:>9} {:>7}",
-            "node", WALL, "speedup", "efficiency", "serial", "wait"
+            "  {:<32} {by:>7} {:>10} {:>8} {:>10} {:>7} {:>9}",
+            "node", WALL, "speedup", "efficiency", "idle", "inflation"
         ),
     ];
-    for (p, n, wall, s, e, f, wait) in &t.rows {
-        out.push(format!(
-            "  {:<32} {:>7} {:>10} {s:>8.2} {:>10} {f:>9.3} {:>7}",
-            path(p),
-            g(*n, 6),
-            time(*wall),
-            share(*e),
-            wait.map_or(String::new(), |w| share(w).to_string())
-        ));
+    for (p, n, wall, s, e, split) in &t.rows {
+        let cell = |x: Option<f64>| x.map_or(String::new(), |x| share(x).to_string());
+        out.push(
+            format!(
+                "  {:<32} {:>7} {:>10} {s:>8.2} {:>10} {:>7} {:>9}",
+                path(p),
+                g(*n, 6),
+                time(*wall),
+                share(*e),
+                cell(split.map(|x| x.0)),
+                cell(split.map(|x| x.1))
+            )
+            .trim_end()
+            .to_string(),
+        );
     }
+    out.push(format!(
+        "{by} counts the calling thread. At a node with tasks in its subtree, the work is wall plus the pool of the subtree, and {by} x wall is the work at {0} plus idle plus inflation. Idle is the share of {by} x wall in which no thread ran work of the node, and inflation is the share by which the work grew over that at {0}. A task that waits inside itself counts the wait as work.",
+        g(t.t0, 6)
+    ));
     Ok(out.join("\n"))
 }
 

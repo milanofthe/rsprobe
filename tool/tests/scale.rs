@@ -1,4 +1,4 @@
-//! scale on synthetic series with known exponents and serial fraction.
+//! scale on synthetic series with known exponents, idle time and inflation.
 
 mod common;
 
@@ -111,16 +111,18 @@ fn missing_parameter() {
 }
 
 #[test]
-fn known_serial_fraction() {
-    let (t1, f) = (1e9, 0.1);
-    let wall = |t: f64| t1 * (f + (1.0 - f) / t);
+fn known_idle_and_inflation() {
+    let (t1, f, i) = (1e9, 0.05, 0.02);
+    let (work, idle) = (
+        |t: f64| t1 * (1.0 + f * (t - 1.0)),
+        |t: f64| i * (t - 1.0) * t1,
+    );
+    let wall = |t: f64| (work(t) + idle(t)) / t;
     let runs: Vec<Run> = [1.0, 2.0, 4.0, 8.0]
         .iter()
         .map(|&t| {
-            let (w, b) = (
-                wall(t).round() as u64,
-                (t * (wall(t) - f * t1)).round() as u64,
-            );
+            let w = wall(t).round() as u64;
+            let p = (work(t) - wall(t)).round() as u64;
             let hand = Hand {
                 params: vec![("threads", Param::Num(t))],
                 ..Hand::default()
@@ -128,21 +130,31 @@ fn known_serial_fraction() {
             hand.run(
                 &format!("{t}.json"),
                 &[
-                    (&[], &[("wall", w)]),
-                    (&["par"], &[("calls", 1), ("wall", w), ("pool", b)]),
+                    (&[], &[("wall", w + 1000)]),
+                    (&["par"], &[("calls", 1), ("wall", w), ("pool", p / 4)]),
+                    (
+                        &["par", "inner"],
+                        &[("calls", 1), ("wall", w / 2), ("pool", p - p / 4)],
+                    ),
+                    (&["serial"], &[("calls", 1), ("wall", 1000)]),
                 ],
             )
         })
         .collect();
     let rows = threads(&runs, "threads").unwrap().rows;
-    let got: Vec<_> = rows.iter().filter(|r| path(&r.0) == "par").collect();
-    assert_eq!(got.iter().map(|r| r.1).collect::<Vec<_>>(), [2.0, 4.0, 8.0]);
-    for (_, t, _, s, e, kf, w) in got {
-        assert!(close(*s, 1.0 / (f + (1.0 - f) / t), ROUND_OFF));
+    let at = |n: &str| rows.iter().filter(|r| path(&r.0) == n).collect::<Vec<_>>();
+    let par = at("par");
+    assert_eq!(par.iter().map(|r| r.1).collect::<Vec<_>>(), [2.0, 4.0, 8.0]);
+    for (_, t, _, s, e, split) in par {
+        let (idle_share, inflation) = split.unwrap();
+        let held = t * wall(*t);
+        assert!(close(*s, t1 / wall(*t), ROUND_OFF));
         assert!(close(*e, s / t, ROUND_OFF));
-        assert!(close(*kf, f, ROUND_OFF));
-        assert!(close(w.unwrap(), f * t1 / wall(*t), ROUND_OFF));
+        assert!(close(idle_share, idle(*t) / held, ROUND_OFF));
+        assert!(close(inflation, (work(*t) - t1) / held, ROUND_OFF));
+        assert!(close(idle_share + inflation, 1.0 - e, ROUND_OFF));
     }
+    assert!(at("serial").iter().all(|r| r.5.is_none()));
 }
 
 #[test]
