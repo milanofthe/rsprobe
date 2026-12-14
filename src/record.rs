@@ -8,7 +8,7 @@ use std::fmt::{self, Display, Formatter, Write};
 /// recorded values.
 ///
 /// Both constants are means over a pass of empty scopes, timed after a pass
-/// of the same count that warms the caches. A scope costs 40 to 70 ns with
+/// of the same count that warms the caches. A scope costs 35 to 70 ns with
 /// the default clock (examples/bench.rs on a Ryzen 9 9900X under Windows, a
 /// Threadripper 9980X and an EPYC-Milan VM under Linux), so a pass takes
 /// about 0.3 ms. The constants are means and not
