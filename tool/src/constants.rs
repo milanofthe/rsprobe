@@ -46,8 +46,8 @@ pub const SEED: u64 = 1;
 
 /// Most patterns of rounds that the gate enumerates: 2^20 are all sign
 /// flips of 20 rounds, and all assignments of 22 rounds to two orders of 11
-/// are 705,432. The 2^20 flips take 66 to 78 ms per hypothesis on one core
-/// of a Ryzen 9 5950X (1, 4 and 10 hypotheses), which keeps compare
+/// are 705,432. The 2^20 flips take 64 to 67 ms per hypothesis on one core
+/// of a Threadripper 9980X (1, 4 and 10 hypotheses), which keeps compare
 /// interactive at the round counts of ab in use (5 to 20).
 pub const EXACT_PATTERNS: u64 = 1 << 20;
 

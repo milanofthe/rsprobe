@@ -197,11 +197,11 @@ exact measures, A -> B:
   pairs/task                       worker_calls 3 -> 1
 noisy measures, median over records; B/A as a two-period crossover of 5 rounds AB and 5 BA, half the Hodges-Lehmann shift of ln(second/first) between them with its 96.83% Mann-Whitney interval, which the position within a round does not move; slower or faster where the interval lies beyond 1%; each verdict by itself, a diagnosis not adjusted for the number of nodes:
   node                                                A          B     B/A          interval   share  verdict
-  (run)                            wall         1.17 ms    1.99 ms   1.703    [1.682, 1.729] 100.0 %  slower
-  sort                             wall         47.8 us    49.6 us   1.023    [0.947, 1.084]   4.1 %  within noise
-  pairs                            wall         1.10 ms    1.91 ms   1.748    [1.724, 1.779]  93.9 %  slower
-  pairs                            pool         2.66 ms    1.77 ms   0.667    [0.663, 0.671]  69.5 %  faster
-  pairs                            join         73.0 us    99.1 us   1.371    [1.161, 1.684]   1.9 %  slower
+  (run)                            wall          995 us    1.23 ms   1.307    [1.103, 1.572] 100.0 %  slower
+  sort                             wall         57.1 us    35.7 us   0.755    [0.611, 1.210]   5.4 %  within noise
+  pairs                            wall          935 us    1.18 ms   1.348    [1.123, 1.662]  92.7 %  slower
+  pairs                            pool         1.94 ms    1.08 ms   0.583    [0.492, 0.759]  65.8 %  faster
+  pairs/task                       wall          476 us     947 us   1.884    [1.558, 2.188]  53.9 %  slower
 gate: fails (p 0.003968)
 gate rule: fails where the run's wall time is slower by more than 1%, by the Mann-Whitney test of that interval at p <= 0.01587; the nodes do not enter
 ```
