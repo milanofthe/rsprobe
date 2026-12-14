@@ -118,8 +118,3 @@ pub const CRITICAL_DEPTH: usize = 2;
 /// as not following the measure. Timing noise of 10 percent per run gives
 /// an rms of about 0.1; 0.25 is two and a half times that, a factor of 1.28.
 pub const FOLLOWS: f64 = 0.25;
-
-/// Versions of the record's JSON layout this tool reads, the current last: 2
-/// adds the measure kind `max`, 3 splits the time and the calls of a node by
-/// kind of thread.
-pub const SCHEMAS: [u64; 2] = [2, 3];

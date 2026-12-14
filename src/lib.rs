@@ -120,7 +120,9 @@ pub use record::{Calibration, Node, Param, Record, ThreadNodes};
 pub use sinks::{Buffer, Path, Sink, Stderr, Tally};
 pub use site::{Level, Site};
 
-const SCHEMA: u32 = 3;
+/// The version of the record's JSON layout that [`Record`] writes and the
+/// tool reads.
+pub const SCHEMA: u32 = 3;
 
 /// The environment variable that names the file a program writes its record
 /// to ([`Record::save`]).
