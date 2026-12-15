@@ -8,9 +8,9 @@ A solve is instrumented once, in the libraries it runs through. Everything it re
 - a **measure** is an additive quantity at the current scope: wall time, worker time, bytes allocated, and whatever the solver adds (iterations, factorizations, nonzeros);
 - an **event** is a message at the current scope.
 
-The [workload example](examples/workload.rs) records five iterations under `solve`. The caller and three workers contribute to the same `task` node under `pairs`. The wall times below come from the sample report.
+In this trace of the [workload example](examples/workload.rs) with 2,000 inputs and four threads, each call to `task` computes 500 x 2,000 differences. The record sums the caller's time under `wall` and the three workers' times under `busy` at `pairs/task`. At `pairs`, `pool` includes the full duration of the workers' handle guards.
 
-![The scope tree for 2000 inputs and four threads groups four million differences under pairs/task.](figures/scopes.svg)
+![The four overlapping task calls contribute 356.9 us of wall time, 1083.4 us of worker time and 4,000,000 differences to one node.](figures/scopes.svg)
 
 Every call site carries a level and the context a threshold, the same one for messages and scopes: compiled out when the feature is absent, one atomic load when a site is below the threshold, and finer scopes together with more messages as the threshold rises.
 
