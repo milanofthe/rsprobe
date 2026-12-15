@@ -53,10 +53,16 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    /// Uniform in 0..n (Lemire's multiply-shift, bias below 2^-32 for the
-    /// sizes here).
+    /// Uniform in 0..n by Lemire's multiply-shift with rejection.
     pub fn below(&mut self, n: usize) -> usize {
-        ((self.next_u64() as u128 * n as u128) >> 64) as usize
+        let n = n as u64;
+        loop {
+            let product = self.next_u64() as u128 * n as u128;
+            let low = product as u64;
+            if low >= n || low >= n.wrapping_neg() % n {
+                return (product >> 64) as usize;
+            }
+        }
     }
 
     /// Uniform in [0, 1).
@@ -146,7 +152,10 @@ pub fn mann_whitney(m: usize, k: usize) -> (usize, f64) {
 /// there than at 5 (the numbers are in the pull request that introduced
 /// this function).
 pub fn paired_ratio(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
-    let d = log_ratios(a, b);
+    paired_interval(&log_ratios(a, b))
+}
+
+fn paired_interval(d: &[f64]) -> (f64, f64, f64) {
     let mut walsh = Vec::with_capacity(d.len() * (d.len() + 1) / 2);
     for (i, x) in d.iter().enumerate() {
         walsh.extend(d[i..].iter().map(|y| 0.5 * (x + y)));
@@ -165,7 +174,10 @@ pub fn paired_ratio(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
 /// [`mann_whitney`], as ratios. The coverage is exact where the c of each
 /// group are independent and of one shape.
 pub fn crossover_ratio(a: &[f64], b: &[f64], ab: &[bool]) -> (f64, f64, f64) {
-    let d = log_ratios(a, b);
+    crossover_interval(&log_ratios(a, b), ab)
+}
+
+fn crossover_interval(d: &[f64], ab: &[bool]) -> (f64, f64, f64) {
     let group = |first: bool| (0..d.len()).filter(move |&i| ab[i] == first);
     let mut shifts = Vec::new();
     for j in group(true) {
@@ -175,7 +187,7 @@ pub fn crossover_ratio(a: &[f64], b: &[f64], ab: &[bool]) -> (f64, f64, f64) {
     ends(shifts, mann_whitney(m, d.len() - m).0)
 }
 
-fn log_ratios(a: &[f64], b: &[f64]) -> Vec<f64> {
+pub(crate) fn log_ratios(a: &[f64], b: &[f64]) -> Vec<f64> {
     a.iter().zip(b).map(|(x, y)| (y / x).ln()).collect()
 }
 
@@ -218,9 +230,13 @@ impl Design {
     /// B/A over the pairs with its interval: [`paired_ratio`] or
     /// [`crossover_ratio`].
     pub fn ratio(&self, a: &[f64], b: &[f64]) -> (f64, f64, f64) {
+        self.interval(&log_ratios(a, b))
+    }
+
+    pub(crate) fn interval(&self, d: &[f64]) -> (f64, f64, f64) {
         match self {
-            Design::Paired => paired_ratio(a, b),
-            Design::Crossover(ab) => crossover_ratio(a, b, ab),
+            Design::Paired => paired_interval(d),
+            Design::Crossover(ab) => crossover_interval(d, ab),
         }
     }
 
@@ -256,7 +272,8 @@ impl Design {
     /// 2.6) over the rearrangements of the rounds that leave the null at its
     /// boundary unchanged. Paired, these are the 2^n swaps of the two runs
     /// of a round, which flip the sign of e = d - margin in every hypothesis
-    /// at once, and the statistic is the signed-rank sum of e. As a
+    /// at once, and the statistic is the signed-rank sum of nonzero e.
+    /// Both designs assign tied values their average rank. As a
     /// crossover they are the assignments of the rounds to the orders with
     /// the observed group sizes, and the statistic is the rank sum in the
     /// rounds AB of u, which is c - margin there and c + margin in the rounds
@@ -271,16 +288,6 @@ impl Design {
     /// seed and p = (1 + hits) / (1 + draws), which keeps the level (Phipson
     /// and Smyth, Stat. Appl. Genet. Mol. Biol. 9, 2010).
     pub fn max_t(&self, d: &[Vec<f64>], margin: f64) -> Vec<f64> {
-        let ranked = |e: Vec<f64>, abs: bool| {
-            let key = |x: f64| if abs { x.abs() } else { x };
-            let mut by: Vec<usize> = (0..e.len()).collect();
-            by.sort_by(|&i, &j| key(e[i]).total_cmp(&key(e[j])));
-            let mut r = vec![(0.0, false); e.len()];
-            for (k, &i) in by.iter().enumerate() {
-                r[i] = ((k + 1) as f64, abs && e[i] > 0.0);
-            }
-            r
-        };
         match self {
             Design::Paired => {
                 let h = d
@@ -294,12 +301,9 @@ impl Design {
             }
             Design::Crossover(ab) => {
                 let u = |d: &Vec<f64>| -> Vec<f64> {
-                    let c = d
-                        .iter()
+                    d.iter()
                         .zip(ab)
-                        .map(|(x, &first)| if first { *x } else { -x });
-                    c.zip(ab)
-                        .map(|(c, &first)| if first { c - margin } else { c + margin })
+                        .map(|(x, &first)| if first { x - margin } else { margin - x })
                         .collect()
                 };
                 let h: Vec<_> = d.iter().map(|d| ranked(u(d), false)).collect();
@@ -307,6 +311,22 @@ impl Design {
             }
         }
     }
+}
+
+fn ranked(e: Vec<f64>, signed: bool) -> Vec<(f64, bool)> {
+    let key = |i: usize| if signed { e[i].abs() } else { e[i] };
+    let mut by: Vec<_> = (0..e.len()).filter(|&i| !signed || e[i] != 0.0).collect();
+    by.sort_by(|&i, &j| key(i).total_cmp(&key(j)));
+    let mut ranks = vec![(0.0, false); e.len()];
+    let mut start = 1;
+    for group in by.chunk_by(|&i, &j| key(i) == key(j)) {
+        let rank = start as f64 + (group.len() - 1) as f64 / 2.0;
+        for &i in group {
+            ranks[i] = (rank, signed && e[i] > 0.0);
+        }
+        start += group.len();
+    }
+    ranks
 }
 
 fn enumerated_rearrangements(n: usize, labels: Option<usize>) -> Option<u64> {

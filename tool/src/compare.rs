@@ -4,7 +4,7 @@ use crate::constants::{GATE_LEVEL, GATE_SHARE, MIN_EFFECT, MIN_ROUNDS};
 use crate::fmt::{apart, g, interval, path, ratio};
 use crate::overhead::{corrected, share, Corrected};
 use crate::records::{preorder, union, Nodes, Path, Run};
-use crate::stats::{median, Design};
+use crate::stats::{log_ratios, median, Design};
 use crate::Result;
 use rsprobe::measure::{BUSY, POOL, WALL};
 use rsprobe::units::{self, count, time};
@@ -62,9 +62,9 @@ fn file_name(r: &Run) -> Option<&std::ffi::OsStr> {
 /// exchangeable within each set, any pairing gives the same coverage, and
 /// drift between the sets stays in the interval. `order` says per pair
 /// whether A ran first, as `ab` records it ([`crate::ab::order`]); it
-/// selects the design ([`Design::of`]), a two-period crossover from 4
-/// rounds of each order on, which removes an effect of the position within
-/// a round, and the paired design otherwise. Each noisy measure gets B/A
+/// selects the design ([`Design::of`]). A crossover removes the position
+/// effect when the order counts allow the target coverage. Other sets
+/// use the paired design. Each noisy measure gets B/A
 /// with the interval of the design ([`Design::ratio`]) and the verdict
 /// slower or faster where the interval lies beyond MIN_EFFECT, each by
 /// itself: a diagnosis, which over many nodes falls somewhere by chance,
@@ -153,14 +153,14 @@ pub fn compare(a: &[Run], b: &[Run], order: Option<Vec<bool>>) -> Comparison {
             if pairs >= MIN_ROUNDS && va.iter().chain(vb).any(|v| *v <= 0.0) {
                 row.verdict = "zero in a pair";
             } else if pairs >= MIN_ROUNDS {
-                let (r, lo, hi) = out.design.ratio(va, vb);
+                row.d = log_ratios(va, vb);
+                let (r, lo, hi) = out.design.interval(&row.d);
                 row.verdict = match () {
                     _ if lo > 1.0 + MIN_EFFECT => "slower",
                     _ if hi < 1.0 / (1.0 + MIN_EFFECT) => "faster",
                     _ => "within noise",
                 };
                 row.ratio = Some((r, lo, hi));
-                row.d = va.iter().zip(vb).map(|(a, b)| (b / a).ln()).collect();
             }
             out.noisy.push(row);
         }
@@ -250,7 +250,7 @@ pub fn screen(cases: &[&Comparison]) -> Result<Option<f64>> {
 /// descent leaves the verdict of the first test and only adds names, with
 /// the chance of naming a node that is not slower held at GATE_LEVEL.
 pub fn gate(cases: &[&Comparison]) -> Result<Vec<Option<Verdict>>> {
-    let margin = MIN_EFFECT.ln_1p();
+    let margin = (1.0 + MIN_EFFECT).ln();
     let start = family(cases);
     let first = adjusted(cases, &start, margin)?;
     let reachable = start.first().is_some_and(|&(c, _)| {
