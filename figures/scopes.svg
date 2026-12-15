@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="460" viewBox="0 0 800 460" role="img" aria-labelledby="title desc">
+  <title id="title">Scope tree of the workload example</title>
+  <desc id="desc">With n = 2000 and four threads, solve records five iterations. The four calls to task under pairs contribute four million differences to the same node.</desc>
+  <g fill="none" stroke="#808080" stroke-width="3">
+    <path d="M52 56V333Q52 345 64 345H110M52 113H110M52 171H110M52 229H110"/>
+    <path d="M110 229V275Q110 287 122 287H168M110 345V391Q110 403 122 403H168"/>
+  </g>
+  <g fill="#3b82f6">
+    <circle cx="52" cy="55" r="11"/>
+    <circle cx="110" cy="113" r="9"/>
+    <circle cx="110" cy="171" r="9"/>
+    <circle cx="110" cy="229" r="9"/>
+    <circle cx="110" cy="345" r="9"/>
+  </g>
+  <g fill="#22c55e">
+    <circle cx="168" cy="287" r="9"/>
+    <circle cx="168" cy="403" r="9"/>
+  </g>
+  <g font-family="DejaVu Sans, Arial, sans-serif" font-size="26" fill="#808080">
+    <g font-family="DejaVu Sans Mono, Consolas, monospace">
+      <text x="80" y="64">run</text>
+      <text x="136" y="122">assemble</text>
+      <text x="136" y="180">sort</text>
+      <text x="136" y="238">solve</text>
+      <text x="194" y="296">iteration</text>
+      <text x="136" y="354">pairs</text>
+      <text x="194" y="412">task</text>
+    </g>
+    <g text-anchor="end">
+      <text x="756" y="64">n = 2000 / 4 threads</text>
+      <text x="756" y="122">2000 nonzeros</text>
+      <text x="756" y="180">50.2 us</text>
+      <text x="756" y="238">9.63 us</text>
+      <text x="756" y="296">5 calls</text>
+      <text x="756" y="354">1.11 ms</text>
+      <text x="756" y="412">4 calls / 4M differences</text>
+    </g>
+  </g>
+</svg>
