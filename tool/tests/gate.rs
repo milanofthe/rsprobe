@@ -6,7 +6,7 @@
 //! at most at its level, a slower node of the family fails the gate and is
 //! named, a slower node below the share does not fail it and keeps its
 //! verdict in the table, and `ab` stops after the screen or decides on all
-//! rounds. The sets are rounds as `ab` writes them, in blocks of AB and BA:
+//! rounds. The sets are rounds as `ab` writes them, with equal counts of AB and BA:
 //! per round a factor that both runs share, the run in the second position
 //! slower, lognormal noise per node and run. The run is `big` (40 percent,
 //! of it `big/leaf` 30 and `big/other` 10), `small` (10) and `rest` (50),
@@ -169,7 +169,7 @@ fn by_hand(d: &[Vec<f64>], design: &Design) -> Vec<f64> {
             .map(|i| 1.0 + x.iter().filter(|y| **y < x[i]).count() as f64)
             .collect()
     };
-    let m = MIN_EFFECT.ln_1p();
+    let m = (1.0 + MIN_EFFECT).ln();
     let stat = |h: &[f64], mask: u32| -> f64 {
         match design {
             Design::Paired => {
@@ -220,7 +220,7 @@ fn max_t_agrees_with_an_enumeration_by_hand() {
             let d: Vec<Vec<f64>> = (0..3)
                 .map(|_| (0..8).map(|_| g.draw(0.02, 0.03)).collect())
                 .collect();
-            let p = design.max_t(&d, MIN_EFFECT.ln_1p());
+            let p = design.max_t(&d, (1.0 + MIN_EFFECT).ln());
             assert_eq!(p, by_hand(&d, &design), "{design:?}");
         }
     }
@@ -244,7 +244,7 @@ fn signed_rank_tail(n: usize, w: f64) -> f64 {
 #[test]
 fn max_t_of_one_hypothesis_is_the_exact_tail() {
     let mut g = Gauss::new(5);
-    let m = MIN_EFFECT.ln_1p();
+    let m = (1.0 + MIN_EFFECT).ln();
     for n in [10, 26] {
         let d: Vec<f64> = (0..n).map(|_| g.draw(0.015, 0.01)).collect();
         let e: Vec<f64> = d.iter().map(|x| x - m).collect();
@@ -353,4 +353,54 @@ fn ab_passes_after_the_screen_or_decides_on_all_rounds() {
     );
     assert_eq!(cs[0].1.pairs, SCREEN_ROUNDS);
     assert!(matches!(gate, Gate::Test(_)));
+}
+
+#[test]
+fn the_gate_excludes_the_margin_in_both_designs() {
+    let set = |wall| {
+        (0..10)
+            .map(|i| Hand::default().run(&i.to_string(), &[(&[], &[("wall", wall)])]))
+            .collect::<Vec<_>>()
+    };
+    for order in [None, Some(orders(10))] {
+        let c = compare(&set(10000), &set(10100), order.clone());
+        assert_eq!(verdict(&c).p, 1.0);
+        let c = compare(&set(10000), &set(10101), order);
+        let patterns = if c.design == Design::Paired {
+            1024.0
+        } else {
+            252.0
+        };
+        assert_eq!(verdict(&c).p, 1.0 / patterns);
+        assert!(verdict(&c).fails);
+    }
+}
+
+#[test]
+fn tied_ranks_are_independent_of_round_order() {
+    for d in [vec![1.0, -1.0, 0.0], vec![-1.0, 1.0, -0.0]] {
+        assert_eq!(Design::Paired.max_t(&[d], 0.0), [3.0 / 4.0]);
+    }
+    for first in [true, false] {
+        let design = Design::Crossover(vec![first, first, !first, !first]);
+        assert_eq!(design.max_t(&[vec![-0.0, -0.0, 0.0, 0.0]], 0.0), [1.0]);
+    }
+}
+
+#[test]
+fn a_screen_with_insufficient_order_counts_runs_to_completion() {
+    let [a, b] = rounds(20, &[("rest", -0.5)], 0.0, 0.0, &mut Gauss::new(7));
+    for first in [10, 8, 2, 0] {
+        let mut asked = Vec::new();
+        let order: Vec<_> = (0..20).map(|i| i < first || i >= 10 + first).collect();
+        staged(20, |n, _| {
+            asked.push(n);
+            Ok(vec![(
+                String::new(),
+                compare(&a[..n], &b[..n], Some(order[..n].to_vec())),
+            )])
+        })
+        .unwrap();
+        assert_eq!(asked, [SCREEN_ROUNDS, 20]);
+    }
 }

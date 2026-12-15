@@ -88,6 +88,28 @@ fn one_table_across_cases() {
         12 + 1,
         "twelve records and the positions"
     );
+    let stale = Command::new(env!("CARGO_BIN_EXE_rsprobe"))
+        .args(["ab", "--rounds", "12", "--out", out.to_str().unwrap()])
+        .args([
+            "--case",
+            "large=100",
+            "--",
+            me,
+            "silent",
+            "::",
+            me,
+            "silent",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(stale.status.code(), Some(2));
+    assert!(
+        stale.stdout.is_empty(),
+        "no round runs with existing records"
+    );
+    assert_eq!(positions("a").unwrap(), a);
+    assert_eq!(positions("b").unwrap(), b);
+    assert_eq!(records("large/b"), 12 + 1);
     std::fs::remove_dir_all(&out).unwrap();
 }
 
@@ -113,17 +135,33 @@ fn order_rotates() {
         o.sort();
         assert_eq!(o, ["a", "b", "c"]);
     }
-    for block in s.chunks(3) {
-        for i in 0..3 {
-            let mut at: Vec<&str> = block.iter().map(|o| o[i]).collect();
-            at.sort();
-            assert_eq!(
-                at,
-                ["a", "b", "c"],
-                "each block of three rounds puts every arm once in every position"
-            );
+    for i in 0..arms.len() {
+        for arm in arms {
+            assert_eq!(s.iter().filter(|o| o[i] == arm).count(), 4);
         }
     }
+    let patterns = |n| {
+        (0..100)
+            .map(|seed| {
+                schedule(n, &['A', 'B'], seed)
+                    .iter()
+                    .map(|o| o[0])
+                    .collect::<String>()
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(
+        patterns(4),
+        ["AABB", "ABAB", "ABBA", "BAAB", "BABA", "BBAA"]
+            .map(String::from)
+            .into()
+    );
+    assert_eq!(
+        patterns(3),
+        ["AAB", "ABA", "ABB", "BAA", "BAB", "BBA"]
+            .map(String::from)
+            .into()
+    );
     assert!(s.iter().any(|o| *o != s[0]));
     assert_ne!(s, schedule(12, &arms, 2));
 }
@@ -147,6 +185,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("fake") {
         return fake(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("silent") {
+        return;
     }
     for (name, test) in [
         ("one_table_across_cases", one_table_across_cases as fn()),

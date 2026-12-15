@@ -14,8 +14,8 @@ Reads rsprobe run records; a set of records is a record file or a directory of t
       (a round of ab); exit 1 when the wall time of the run or of a large node
       fails the gate
   ab --rounds N [--out DIR] [--case NAME=ARGS]... -- CMD_A :: CMD_B
-      run two commands alternately for a screen of rounds and on to N where it
-      does not pass, then compare their records by round
+      run both commands in random order for a screen and on to N where it
+      does not pass, then compare their records by round. Each arm needs a new directory.
   scale RECORD... (--by PARAM [--threads] | --by-measure NAME)
       records over a run parameter: a fit per node, or speedup over a thread count
   critical TRACE [--node PATH] [--depth N]

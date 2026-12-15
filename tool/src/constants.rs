@@ -64,8 +64,8 @@ pub const GATE_SHARE: f64 = 0.25;
 /// rounds per arm on average instead of 32, and the two stages found the
 /// node of 25 percent in 0.86 to 1.00 and the run 3 percent slower in 0.36
 /// to 0.99 of the sets, against 0.92 to 1.00 and 0.38 to 0.99 for 32
-/// rounds in one stage. 10 rounds hold 5 of each order, the fewest at
-/// which the crossover tests at GATE_LEVEL (1 of 252 assignments).
+/// rounds in one stage. A full run of 10 rounds holds 5 of each order
+/// (1 of 252 assignments). The screen of a longer run can be unbalanced.
 pub const SCREEN_ROUNDS: usize = 10;
 
 /// The screen passes the gate where the max-T p-value of the family at
@@ -93,9 +93,8 @@ pub const LOG_POWERS: [i32; 2] = [0, 1];
 /// 5 percent timing noise give a slope error of 0.03; 0.1 is three of them.
 pub const DEPARTURE: f64 = 0.1;
 
-/// Seed of the tool's random draws, the arm order of ab and the patterns of
-/// the gate above EXACT_PATTERNS, so that the same rounds run in the
-/// same order and the same records give the same verdict.
+/// The gate samples patterns above EXACT_PATTERNS with a fixed seed so
+/// that the same records give the same verdict.
 pub const SEED: u64 = 1;
 
 /// Most patterns of rounds that the gate enumerates: 2^20 are all sign

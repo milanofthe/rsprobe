@@ -1,11 +1,12 @@
-//! `ab`: two commands run alternately, each writing one record per round.
+//! `ab`: two commands run in random order, each writing one record per round.
 
 use crate::compare::{compare, gate, screen, Comparison, Gate};
-use crate::constants::{SCREEN_LEVEL, SCREEN_ROUNDS, SEED};
+use crate::constants::{GATE_LEVEL, SCREEN_LEVEL, SCREEN_ROUNDS};
 use crate::fmt::g;
-use crate::stats::Rng;
+use crate::stats::{Design, Rng};
 use crate::{load_set, Result};
 use rsprobe::units::time;
+use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
@@ -50,24 +51,19 @@ pub fn split(text: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// The order of the arms in each round: rotations of arms, in blocks of
-/// len(arms) rounds that hold each rotation once, in an order drawn per
-/// block with the seed. Over a whole block each arm runs once in each
-/// position.
+/// Each rotation occurs equally often across the run, up to one extra
+/// round for a random subset. A single shuffle of all rounds samples the
+/// assignments that the crossover test enumerates at those counts.
 pub fn schedule<T: Clone>(rounds: usize, arms: &[T], seed: u64) -> Vec<Vec<T>> {
     let mut rng = Rng::new(seed);
-    let mut out = Vec::new();
-    while out.len() < rounds && !arms.is_empty() {
-        let mut shifts: Vec<usize> = (0..arms.len()).collect();
-        rng.shuffle(&mut shifts);
-        out.extend(
-            shifts
-                .into_iter()
-                .map(|k| [&arms[k..], &arms[..k]].concat()),
-        );
-    }
-    out.truncate(rounds);
-    out
+    let mut shifts: Vec<_> = (0..arms.len()).collect();
+    rng.shuffle(&mut shifts);
+    let mut order: Vec<_> = shifts.into_iter().cycle().take(rounds).collect();
+    rng.shuffle(&mut order);
+    order
+        .into_iter()
+        .map(|k| [&arms[k..], &arms[..k]].concat())
+        .collect()
 }
 
 /// The file in a set's directory that holds, per record in name order, the
@@ -101,26 +97,28 @@ pub fn order(a: &std::path::Path, b: &std::path::Path) -> Result<Option<Vec<bool
 /// The comparisons of the cases, by name.
 pub type Cases = Vec<(String, Comparison)>;
 
-/// The two stages of `ab` over the given rounds. `to(n, screen)` runs the
-/// rounds up to n and compares the cases over all n, first with n =
-/// SCREEN_ROUNDS, and again with n = rounds and the p-value of the screen
-/// where that is at most SCREEN_LEVEL. The gate passes at the screen where
-/// its p-value ([`screen`]) lies above SCREEN_LEVEL; otherwise [`gate`]
-/// decides on all rounds, also with rounds = SCREEN_ROUNDS, and on the
-/// SCREEN_ROUNDS rounds where the screen has no hypothesis. The gate fails
-/// only where the test on all rounds rejects, so that its rate of false
-/// gates stays at GATE_LEVEL whatever the screen does. Returns the
-/// comparisons of the last stage and the gate.
+/// The screen uses the first SCREEN_ROUNDS rounds. A prefix with too
+/// few rounds of either order to test the crossover at GATE_LEVEL always
+/// continues. Otherwise a screen p-value above SCREEN_LEVEL passes the
+/// gate early. Only a test on all rounds can fail the gate.
 pub fn staged(
     rounds: usize,
     mut to: impl FnMut(usize, Option<f64>) -> Result<Cases>,
 ) -> Result<(Cases, Gate)> {
     let mut cs = to(SCREEN_ROUNDS.min(rounds), None)?;
-    let p = screen(&all(&cs))?;
-    match p {
-        Some(p) if p > SCREEN_LEVEL => return Ok((cs, Gate::Screen(p))),
-        Some(p) if rounds > SCREEN_ROUNDS => cs = to(rounds, Some(p))?,
-        _ => {}
+    if rounds > SCREEN_ROUNDS
+        && cs
+            .iter()
+            .any(|(_, c)| c.design == Design::Paired || c.design.least_p(c.pairs) > GATE_LEVEL)
+    {
+        cs = to(rounds, None)?;
+    } else if let Some(p) = screen(&all(&cs))? {
+        if p > SCREEN_LEVEL {
+            return Ok((cs, Gate::Screen(p)));
+        }
+        if rounds > SCREEN_ROUNDS {
+            cs = to(rounds, Some(p))?;
+        }
     }
     let gate = gate(&all(&cs))?;
     Ok((cs, Gate::Test(gate)))
@@ -131,7 +129,7 @@ pub fn all(cases: &Cases) -> Vec<&Comparison> {
     cases.iter().map(|c| &c.1).collect()
 }
 
-/// Runs `CMD_A :: CMD_B` (argv split at `::`) alternately for the given
+/// Runs `CMD_A :: CMD_B` (argv split at `::`) in pairs for the given
 /// rounds, at least SCREEN_ROUNDS, in the two stages of [`staged`], A and B
 /// in the order of [`schedule`] printed per round, each with RSPROBE_RECORD
 /// set to its record's path under out (a new temporary directory by
@@ -177,12 +175,14 @@ pub fn run(
     };
     let dir = |c: &str, arm: &str| out.join(c).join(arm);
     for (c, _) in cases {
+        let parent = out.join(c);
+        std::fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         for (arm, _) in &arms {
-            std::fs::create_dir_all(dir(c, arm))
-                .map_err(|e| format!("{}: {e}", dir(c, arm).display()))?;
+            let path = dir(c, arm);
+            std::fs::create_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
-    let schedule = schedule(rounds, &arms, SEED);
+    let schedule = schedule(rounds, &arms, RandomState::new().hash_one(()));
     let mut done = 0;
     let stage = |to: usize, screen: Option<f64>| -> Result<Cases> {
         if let Some(p) = screen {
@@ -190,6 +190,8 @@ pub fn run(
                 "screen of {done} rounds: p {} at 0%, at most {SCREEN_LEVEL}, so ab runs on to {to} rounds",
                 g(p, 4)
             );
+        } else if done > 0 {
+            println!("The screen has too few rounds of one order, so ab runs on to {to} rounds.");
         }
         for (k, order) in schedule.iter().enumerate().take(to).skip(done) {
             let names: Vec<&str> = order.iter().map(|a| a.0).collect();
