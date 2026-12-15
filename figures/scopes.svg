@@ -1,39 +1,67 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="460" viewBox="0 0 800 460" role="img" aria-labelledby="title desc">
-  <title id="title">Scope tree of the workload example</title>
-  <desc id="desc">With n = 2000 and four threads, solve records five iterations. The four calls to task under pairs contribute four million differences to the same node.</desc>
-  <g fill="none" stroke="#808080" stroke-width="3">
-    <path d="M52 56V333Q52 345 64 345H110M52 113H110M52 171H110M52 229H110"/>
-    <path d="M110 229V275Q110 287 122 287H168M110 345V391Q110 403 122 403H168"/>
-  </g>
-  <g fill="#3b82f6">
-    <circle cx="52" cy="55" r="11"/>
-    <circle cx="110" cy="113" r="9"/>
-    <circle cx="110" cy="171" r="9"/>
-    <circle cx="110" cy="229" r="9"/>
-    <circle cx="110" cy="345" r="9"/>
-  </g>
-  <g fill="#22c55e">
-    <circle cx="168" cy="287" r="9"/>
-    <circle cx="168" cy="403" r="9"/>
-  </g>
-  <g font-family="DejaVu Sans, Arial, sans-serif" font-size="26" fill="#808080">
-    <g font-family="DejaVu Sans Mono, Consolas, monospace">
-      <text x="80" y="64">run</text>
-      <text x="136" y="122">assemble</text>
-      <text x="136" y="180">sort</text>
-      <text x="136" y="238">solve</text>
-      <text x="194" y="296">iteration</text>
-      <text x="136" y="354">pairs</text>
-      <text x="194" y="412">task</text>
+  <title id="title">The pairs trace and its scope record</title>
+  <desc id="desc">The caller spent 605.6 us in pairs, including 356.9 us in task and 194.8 us joining the workers. The three overlapping worker calls to task totalled 1083.4 us. All four calls contributed to the same count of 4,000,000 differences.</desc>
+  <style>
+    text { font: 600 20px "DejaVu Sans", Arial, sans-serif; fill: #808080 }
+    .number { font: 18px "DejaVu Sans Mono", Consolas, monospace }
+    .span text { fill: #111 }
+  </style>
+
+  <!-- The origin is the start of pairs at 59.8 us. One SVG unit is one us. -->
+  <g transform="translate(132 0)">
+    <path d="M0 42V292 M100 42V292 M200 42V292 M300 42V292 M400 42V292 M500 42V292 M600 42V292"
+          stroke="#808080" stroke-opacity=".35" stroke-width="1.5" stroke-dasharray="4 5"/>
+    <g text-anchor="middle">
+      <text class="number" x="0" y="29">0</text>
+      <text class="number" x="100" y="29">100</text>
+      <text class="number" x="200" y="29">200</text>
+      <text class="number" x="300" y="29">300</text>
+      <text class="number" x="400" y="29">400</text>
+      <text class="number" x="500" y="29">500</text>
+      <text class="number" x="600" y="29">600 us</text>
     </g>
     <g text-anchor="end">
-      <text x="756" y="64">n = 2000 / 4 threads</text>
-      <text x="756" y="122">2000 nonzeros</text>
-      <text x="756" y="180">50.2 us</text>
-      <text x="756" y="238">9.63 us</text>
-      <text x="756" y="296">5 calls</text>
-      <text x="756" y="354">1.11 ms</text>
-      <text x="756" y="412">4 calls / 4M differences</text>
+      <text x="-18" y="124">caller</text>
+      <text x="-18" y="175">worker 1</text>
+      <text x="-18" y="226">worker 2</text>
+      <text x="-18" y="277">worker 3</text>
+    </g>
+    <g class="span" text-anchor="middle">
+      <rect x="0" y="46" width="605.6" height="40" rx="5" fill="#3b82f6"/>
+      <text x="302.8" y="73">pairs <tspan class="number">605.6 us</tspan></text>
+      <rect x="53.3" y="97" width="356.9" height="40" rx="5" fill="#06b6d4"/>
+      <text x="231.75" y="124">task <tspan class="number">356.9 us</tspan></text>
+      <rect x="410.8" y="97" width="194.8" height="40" rx="5" fill="#f59e0b"/>
+      <text x="508.2" y="124">join <tspan class="number">194.8 us</tspan></text>
+      <g fill="#22c55e">
+        <rect x="146.2" y="148" width="357.3" height="40" rx="5"/>
+        <rect x="171.6" y="199" width="359" height="40" rx="5"/>
+        <rect x="199.8" y="250" width="367.1" height="40" rx="5"/>
+      </g>
+      <text x="324.85" y="175">task <tspan class="number">357.3 us</tspan></text>
+      <text x="351.1" y="226">task <tspan class="number">359.0 us</tspan></text>
+      <text x="383.35" y="277">task <tspan class="number">367.1 us</tspan></text>
     </g>
   </g>
+
+  <path d="M24 352H776" stroke="#808080" stroke-opacity=".55" stroke-width="2"/>
+  <text x="24" y="338">scope</text>
+  <g text-anchor="end">
+    <text x="211" y="338">calls</text>
+    <text x="342" y="338">wall</text>
+    <text x="477" y="338">busy</text>
+    <text x="612" y="338">pool</text>
+    <text x="776" y="338">differences</text>
+    <text class="number" x="211" y="386">1</text>
+    <text class="number" x="342" y="386">605.6 us</text>
+    <text class="number" x="612" y="386">1088.9 us</text>
+    <text class="number" x="211" y="430">4</text>
+    <text class="number" x="342" y="430">356.9 us</text>
+    <text class="number" x="477" y="430">1083.4 us</text>
+    <text class="number" x="776" y="430">4,000,000</text>
+  </g>
+  <path d="M32 379V417Q32 423 38 423H53" fill="none" stroke="#808080" stroke-width="3"/>
+  <circle cx="32" cy="379" r="8" fill="#3b82f6"/>
+  <text x="50" y="386">pairs</text>
+  <text x="63" y="430">task</text>
 </svg>
