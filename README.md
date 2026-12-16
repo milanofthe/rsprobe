@@ -51,6 +51,12 @@ With the feature `alloc` the binary installs the counting allocator, which adds 
 static A: rsprobe::Alloc = rsprobe::Alloc::new();
 ```
 
+For measurements across threads, a binary can install `rsprobe::Heap::track(std::alloc::System)`
+as its global allocator. Its `live()` and `peak()` count requested bytes across all threads,
+including allocations outside scopes. Call `reset_peak()` between phases when the workers are idle.
+This adds shared atomic operations even without the `alloc` feature. The ordinary `Alloc`
+keeps the existing thread-local counters.
+
 A thread pool takes the current node where a section starts and enters it in each task, so the task's scopes hang under that node:
 
 ```rust
