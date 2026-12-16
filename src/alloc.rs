@@ -2,6 +2,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// A global allocator that adds to this thread's counters and forwards:
 /// `bytes` and `allocs` on an allocation, `freed` on a free. A reallocation
@@ -26,12 +27,50 @@ use std::cell::Cell;
 /// #[global_allocator]
 /// static A: rsprobe::Alloc = rsprobe::Alloc::new();
 /// ```
-pub struct Alloc<A = System>(A);
+pub struct Alloc<A = System, const TRACK: bool = false> {
+    inner: A,
+    live: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+/// An allocator that also tracks outstanding requested bytes across threads.
+/// It counts independently of the `alloc` feature, including allocations made
+/// outside scopes. It adds shared atomic operations, so use it for measurements.
+/// A scope's thread-local peak retains its usual meaning.
+///
+/// ```
+/// #[global_allocator]
+/// static A: rsprobe::Heap = rsprobe::Heap::track(std::alloc::System);
+/// ```
+pub type Heap<A = System> = Alloc<A, true>;
+
+impl<A> Heap<A> {
+    /// Track all allocations through `inner`.
+    pub const fn track(inner: A) -> Self {
+        Self::from_inner(inner)
+    }
+
+    /// Bytes still allocated through this instance.
+    pub fn live(&self) -> usize {
+        self.live.load(Relaxed)
+    }
+
+    /// Largest live byte count since the last reset.
+    pub fn peak(&self) -> usize {
+        self.peak.load(Relaxed)
+    }
+
+    /// Restart at the live byte count and return the previous peak.
+    /// Call between phases with workers idle for an exact boundary.
+    pub fn reset_peak(&self) -> usize {
+        self.peak.swap(self.live(), Relaxed)
+    }
+}
 
 impl Alloc {
     /// Counts and forwards to [`System`].
     pub const fn new() -> Alloc {
-        Alloc(System)
+        Self::wrap(System)
     }
 }
 
@@ -44,7 +83,7 @@ impl Default for Alloc {
 impl<A> Alloc<A> {
     /// Counts and forwards to `inner`.
     pub const fn wrap(inner: A) -> Alloc<A> {
-        Alloc(inner)
+        Self::from_inner(inner)
     }
 }
 
@@ -121,36 +160,60 @@ pub(crate) fn uncounted<T>(f: impl FnOnce() -> T) -> T {
     r
 }
 
-unsafe impl<A: GlobalAlloc> GlobalAlloc for Alloc<A> {
+impl<A, const TRACK: bool> Alloc<A, TRACK> {
+    const fn from_inner(inner: A) -> Self {
+        Self {
+            inner,
+            live: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+        }
+    }
+
+    #[inline]
+    fn change(&self, added: usize, freed: usize) {
+        count([added as u64, u64::from(added != 0), freed as u64]);
+        if TRACK {
+            if added > freed {
+                let delta = added - freed;
+                let live = self.live.fetch_add(delta, Relaxed).wrapping_add(delta);
+                self.peak.fetch_max(live, Relaxed);
+            } else {
+                self.live.fetch_sub(freed - added, Relaxed);
+            }
+        }
+    }
+}
+
+unsafe impl<A: GlobalAlloc, const TRACK: bool> GlobalAlloc for Alloc<A, TRACK> {
     #[inline]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let p = self.0.alloc(l);
+        let p = self.inner.alloc(l);
         if !p.is_null() {
-            count([l.size() as u64, 1, 0]);
+            self.change(l.size(), 0);
         }
         p
     }
 
     #[inline]
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        let p = self.0.alloc_zeroed(l);
+        let p = self.inner.alloc_zeroed(l);
         if !p.is_null() {
-            count([l.size() as u64, 1, 0]);
+            self.change(l.size(), 0);
         }
         p
     }
 
     #[inline]
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        self.0.dealloc(p, l);
-        count([0, 0, l.size() as u64]);
+        self.inner.dealloc(p, l);
+        self.change(0, l.size());
     }
 
     #[inline]
     unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
-        let q = self.0.realloc(p, l, size);
+        let q = self.inner.realloc(p, l, size);
         if !q.is_null() {
-            count([size as u64, 1, l.size() as u64]);
+            self.change(size, l.size());
         }
         q
     }

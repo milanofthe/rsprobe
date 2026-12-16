@@ -111,7 +111,7 @@ mod stream;
 mod thread;
 pub mod units;
 
-pub use alloc::Alloc;
+pub use alloc::{Alloc, Heap};
 pub use clock::{now, set_clock, Clock, Instant};
 pub use context::{Builder, Context};
 pub use events::{Event, Kind};
