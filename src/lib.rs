@@ -128,7 +128,7 @@ pub const SCHEMA: u32 = 3;
 /// to ([`Record::save`]).
 pub const RECORD_ENV: &str = "RSPROBE_RECORD";
 
-const CALIBRATION_SCOPES: u32 = 4096;
+const CALIBRATION_SCOPES: u32 = if cfg!(miri) { 16 } else { 4096 };
 
 const WARNINGS_KEPT: usize = 100;
 
