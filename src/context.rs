@@ -54,17 +54,28 @@ pub(crate) struct Shared {
     pub(crate) stream: Option<Mutex<Stream>>,
 }
 
-pub(crate) struct RawBox<T>(std::ptr::NonNull<T>);
+#[cfg_attr(any(target_arch = "x86_64", target_arch = "aarch64"), repr(align(128)))]
+#[cfg_attr(
+    not(any(target_arch = "x86_64", target_arch = "aarch64")),
+    repr(align(64))
+)]
+#[derive(Default)]
+struct Padded<T>(T);
+
+pub(crate) struct RawBox<T>(std::ptr::NonNull<Padded<T>>);
 
 impl<T: Default> RawBox<T> {
     pub(crate) fn new() -> Self {
-        RawBox(std::ptr::NonNull::from(Box::leak(Box::<T>::default())))
+        RawBox(std::ptr::NonNull::from(Box::leak(
+            Box::<Padded<T>>::default(),
+        )))
     }
 }
 
 impl<T> RawBox<T> {
     pub(crate) fn ptr(&self) -> *const T {
-        self.0.as_ptr()
+        // SAFETY: `self.0` points to a live `Padded<T>` allocation.
+        unsafe { std::ptr::addr_of!((*self.0.as_ptr()).0) }
     }
 }
 
@@ -72,7 +83,7 @@ impl<T> std::ops::Deref for RawBox<T> {
     type Target = T;
     fn deref(&self) -> &T {
         // SAFETY: the allocation lives until the drop below, and it is only read or written atomically.
-        unsafe { self.0.as_ref() }
+        unsafe { &self.0.as_ref().0 }
     }
 }
 
@@ -117,6 +128,24 @@ impl Tree {
             NONE => "root",
             s => r.name(s),
         }
+    }
+
+    pub(crate) fn is_ancestor(&self, ancestor: u32, mut node: u32) -> bool {
+        let mut steps = self.parent_site.len();
+        while steps > 0 {
+            if node == ancestor {
+                return true;
+            }
+            let Some(&(parent, _)) = self.parent_site.get(node as usize) else {
+                return false;
+            };
+            if parent == NONE {
+                return false;
+            }
+            node = parent;
+            steps -= 1;
+        }
+        false
     }
 
     fn path(&self, r: &Registry, node: u32, f: &mut fmt::Formatter) -> fmt::Result {
@@ -356,33 +385,55 @@ impl Context {
 
     fn sums(&self, calibration: Calibration, per_thread: bool) -> Record {
         let (t, r) = (lock(&self.shared.tree), registry());
-        let merged = |includes_thread: &dyn Fn(u32) -> bool| {
-            let node = |&(p, s): &(u32, u32)| Node {
-                parent: (p != NONE).then_some(p),
-                site: (s != NONE).then_some(s),
-                values: BUILTIN.iter().map(|m| (m.0, 0)).collect(),
-            };
-            let mut nodes: Vec<Node> = t.parent_site.iter().map(node).collect();
-            for (_, n, b) in t.bases.iter().filter(|c| includes_thread(c.0)) {
-                let values = nodes[*n as usize].values.iter_mut();
-                for (i, (v, c)) in values.zip(b.iter()).enumerate() {
-                    v.1 = merge(i == PEAK, v.1, c.load(Relaxed));
-                }
+        let make_nodes = || -> Vec<Node> {
+            t.parent_site
+                .iter()
+                .map(|&(p, s)| Node {
+                    parent: (p != NONE).then_some(p),
+                    site: (s != NONE).then_some(s),
+                    values: BUILTIN.iter().map(|m| (m.0, 0)).collect(),
+                })
+                .collect()
+        };
+        let apply_base = |nodes: &mut [Node], n: u32, b: &Base| {
+            let values = nodes[n as usize].values.iter_mut();
+            for (i, (v, c)) in values.zip(b.iter()).enumerate() {
+                v.1 = merge(i == PEAK, v.1, c.load(Relaxed));
             }
-            for n in &mut nodes {
+        };
+        let apply_extra = |nodes: &mut [Node], n: u32, s: u32, c: &AtomicU64| {
+            let site = r.sites[s as usize];
+            let (name, values) = (site.name, &mut nodes[n as usize].values);
+            match values.iter_mut().find(|v| v.0 == name) {
+                Some(v) => v.1 = merge(site.max, v.1, c.load(Relaxed)),
+                None => values.push((name, c.load(Relaxed))),
+            }
+        };
+        let mut nodes = make_nodes();
+        let mut thread_nodes: Vec<Vec<Node>> = match per_thread {
+            true => (0..t.handles.len()).map(|_| make_nodes()).collect(),
+            false => Vec::new(),
+        };
+        for &(th, n, ref b) in &t.bases {
+            apply_base(&mut nodes, n, b);
+            if let Some(tn) = thread_nodes.get_mut(th as usize) {
+                apply_base(tn, n, b);
+            }
+        }
+        for n in &mut nodes {
+            n.values[CALLS].1 += n.values[WORKER_CALLS].1;
+        }
+        for tn in &mut thread_nodes {
+            for n in tn {
                 n.values[CALLS].1 += n.values[WORKER_CALLS].1;
             }
-            for (_, n, s, c) in t.extras.iter().filter(|c| includes_thread(c.0)) {
-                let site = r.sites[*s as usize];
-                let (name, values) = (site.name, &mut nodes[*n as usize].values);
-                match values.iter_mut().find(|v| v.0 == name) {
-                    Some(v) => v.1 = merge(site.max, v.1, c.load(Relaxed)),
-                    None => values.push((name, c.load(Relaxed))),
-                }
+        }
+        for &(th, n, s, ref c) in &t.extras {
+            apply_extra(&mut nodes, n, s, c);
+            if let Some(tn) = thread_nodes.get_mut(th as usize) {
+                apply_extra(tn, n, s, c);
             }
-            nodes
-        };
-        let mut nodes = merged(&|_| true);
+        }
         let (mut measures, mut max) = (BUILTIN.to_vec(), vec![BUILTIN[PEAK].0]);
         for site in t.extras.iter().map(|c| r.sites[c.2 as usize]) {
             if !measures.iter().any(|m| m.0 == site.name) {
@@ -405,14 +456,11 @@ impl Context {
         strip(&mut nodes);
         measures.retain(|m| !unused.contains(&m.0));
         max.retain(|m| !unused.contains(m));
-        let threads = t.handles.iter().enumerate().filter(|_| per_thread);
-        let per_thread = threads.map(|(i, &handle)| {
-            let mut nodes = merged(&|th| th == i as u32);
+        let per_thread = thread_nodes.into_iter().enumerate().map(|(i, mut nodes)| {
             strip(&mut nodes);
-            let index = i as u32;
             ThreadNodes {
-                index,
-                handle,
+                index: i as u32,
+                handle: t.handles[i],
                 nodes,
             }
         });
@@ -440,7 +488,7 @@ impl Context {
 
 fn calibrate(clock: Clock) -> Calibration {
     let ctx = Context::builder()
-        .threshold(Level::TRACE)
+        .threshold(Level::ERROR)
         .clock(clock)
         .build();
     let _on = ctx.enter();

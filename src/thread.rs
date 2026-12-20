@@ -5,7 +5,7 @@ use crate::clock::Clock;
 use crate::context::{RawBox, Shared, Tree, BUILTIN};
 use crate::site::{lock, HIGHEST_LIVE_LEVEL};
 use crate::stream::Item;
-use crate::Site;
+use crate::{Level, Site};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
@@ -19,12 +19,14 @@ pub(crate) struct Cur {
     pub(crate) entry: u32,
     pub(crate) node: u32,
     pub(crate) via_handle: bool,
+    pub(crate) seq: u64,
 }
 
 pub(crate) const IDLE: Cur = Cur {
     entry: NONE,
     node: 0,
     via_handle: false,
+    seq: 0,
 };
 
 pub(crate) struct Thread {
@@ -44,7 +46,10 @@ pub(crate) struct Entry {
     pub(crate) depth: u32,
     pub(crate) clock: Clock,
     pub(crate) times_tasks: bool,
+    pub(crate) max_sink_level: Level,
     pub(crate) emitting_ns: u64,
+    pub(crate) emitting_depth: u32,
+    pub(crate) scope_seq: u64,
     activity: Vec<Activity>,
     pub(crate) thread: u32,
     pub(crate) stream: bool,
@@ -113,6 +118,11 @@ impl Entry {
         }
         // SAFETY: the context's tree never drops a cell, and a guard on this thread holds the tree.
         unsafe { &*self.nodes[n].base }
+    }
+
+    #[cold]
+    pub(crate) fn is_ancestor(&self, ancestor: u32, node: u32) -> bool {
+        lock(&self.shared().tree).is_ancestor(ancestor, node)
     }
 
     pub(crate) fn child(&mut self, node: u32, site: u32) -> u32 {
@@ -188,6 +198,13 @@ impl Thread {
         if let Some(i) = self.entries.iter().position(|e| e.id == shared.id) {
             return i;
         }
+        let max_sink_level = shared
+            .cfg
+            .sinks
+            .iter()
+            .map(|s| s.0)
+            .max()
+            .unwrap_or(Level::OFF);
         let e = Entry {
             id: shared.id,
             weak: Arc::downgrade(shared),
@@ -195,7 +212,10 @@ impl Thread {
             depth: 0,
             clock: shared.cfg.clock,
             times_tasks: shared.cfg.times_tasks(),
+            max_sink_level,
             emitting_ns: 0,
+            emitting_depth: 0,
+            scope_seq: 0,
             activity: Vec::new(),
             thread: lock(&shared.tree).thread(via_handle),
             stream: shared.stream.is_some(),
@@ -230,7 +250,7 @@ impl Site {
         &'static self,
         f: impl FnOnce(&mut Cur, &mut Entry, u32) -> R,
     ) -> Option<R> {
-        if self.level.0 > HIGHEST_LIVE_LEVEL.load(Relaxed) {
+        if self.level.0 == 0 || self.level.0 > HIGHEST_LIVE_LEVEL.load(Relaxed) {
             return None;
         }
         THREAD.with(|t| {
@@ -263,25 +283,36 @@ impl Site {
 
     #[inline(always)]
     fn put(&'static self, value: impl FnOnce() -> u64, op: fn(&AtomicU64, u64)) {
-        let cell = self.active(|cur, e, id| (e.stream, cur.node, id, e.extra(cur.node, id)));
-        if let Some((stream, node, site, c)) = cell {
-            let v = value();
-            // SAFETY: the context's tree never drops a cell, and a guard on this thread holds the tree.
-            let c = unsafe { &*c };
-            op(c, v);
-            if stream {
-                count(site, node, c.load(Relaxed));
-            }
+        if !self.is_active() {
+            return;
+        }
+        let v = value();
+        let streamed = self
+            .active(|cur, e, id| {
+                let c = e.extra(cur.node, id);
+                // SAFETY: `c` lives in `e.shared().tree`, held by `e.live` for the duration of this borrow.
+                let c = unsafe { &*c };
+                op(c, v);
+                e.stream
+                    .then(|| (e.id, e.clock, id, cur.node, c.load(Relaxed)))
+            })
+            .flatten();
+        if let Some((ctx_id, clock, site, node, value)) = streamed {
+            count(ctx_id, clock, site, node, value);
         }
     }
 }
 
 #[cold]
-fn count(site: u32, node: u32, value: u64) {
+fn count(ctx_id: u64, clock: Clock, site: u32, node: u32, value: u64) {
+    let time = clock();
     THREAD.with(|t| {
         let t = &mut *t.borrow_mut();
-        if let Some(e) = t.entries.get_mut(t.cur.entry as usize) {
-            let time = (e.clock)();
+        if let Some(e) = t
+            .entries
+            .get_mut(t.cur.entry as usize)
+            .filter(|e| e.id == ctx_id)
+        {
             e.push(Item::Count {
                 site,
                 node,

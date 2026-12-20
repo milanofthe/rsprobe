@@ -128,7 +128,7 @@ pub const SCHEMA: u32 = 3;
 /// to ([`Record::save`]).
 pub const RECORD_ENV: &str = "RSPROBE_RECORD";
 
-const CALIBRATION_SCOPES: u32 = 4096;
+const CALIBRATION_SCOPES: u32 = if cfg!(miri) { 16 } else { 4096 };
 
 const WARNINGS_KEPT: usize = 100;
 
@@ -186,7 +186,10 @@ macro_rules! scope {
 #[cfg(not(feature = "on"))]
 #[macro_export]
 macro_rules! scope {
-    ($($t:tt)*) => {
+    ($name:expr) => {
+        $crate::scope!(INFO, $name)
+    };
+    ($level:ident, $name:expr) => {
         ()
     };
 }
@@ -204,7 +207,7 @@ macro_rules! add {
     ($level:ident, $name:expr, $value:expr) => {
         $crate::on_or!(
             { $crate::site!($level, $name).add(|| $value as u64) }
-            { if false { let _ = $value; } }
+            { if false { let _: ($crate::Level, &'static str, u64) = ($crate::Level::$level, $name, $value as u64); } }
         )
     };
 }
@@ -221,7 +224,7 @@ macro_rules! time {
     ($level:ident, $name:expr, $ns:expr) => {
         $crate::on_or!(
             { $crate::site!($level, $name, noisy).add(|| $ns as u64) }
-            { if false { let _ = $ns; } }
+            { if false { let _: ($crate::Level, &'static str, u64) = ($crate::Level::$level, $name, $ns as u64); } }
         )
     };
 }
@@ -238,7 +241,7 @@ macro_rules! max {
     ($level:ident, $name:expr, $value:expr) => {
         $crate::on_or!(
             { $crate::site!($level, $name, maximum).max(|| $value as u64) }
-            { if false { let _ = $value; } }
+            { if false { let _: ($crate::Level, &'static str, u64) = ($crate::Level::$level, $name, $value as u64); } }
         )
     };
 }
@@ -253,7 +256,15 @@ macro_rules! active {
         $crate::active!(INFO)
     };
     ($level:ident) => {
-        $crate::on_or!({ $crate::site!($level, "").is_active() } { false })
+        $crate::on_or!(
+            { $crate::site!($level, "").is_active() }
+            {
+                if false {
+                    let _: $crate::Level = $crate::Level::$level;
+                }
+                false
+            }
+        )
     };
 }
 
@@ -319,7 +330,7 @@ macro_rules! progress {
     ($level:ident, $done:expr, $total:expr; $($a:tt)+) => {
         $crate::on_or!(
             { $crate::site!($level, "").progress(|| ($done as u64, $total as u64), || ::std::format!($($a)+)) }
-            { if false { let _ = ($done, $total, ::std::format_args!($($a)+)); } }
+            { if false { let _ = ($crate::Level::$level, $done as u64, $total as u64, ::std::format_args!($($a)+)); } }
         )
     };
 }

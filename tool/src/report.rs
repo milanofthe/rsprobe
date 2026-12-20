@@ -238,7 +238,7 @@ fn value(m: &str, x: f64) -> String {
 /// and `COUNT NAME` for an exact one (`NAME SIZE` in bytes), `lo..hi` and
 /// `differs` where its records differ.
 pub fn measure(m: &str, x: f64, range: Option<(f64, f64)>, noisy: &Set, max: &Set) -> String {
-    let range = range.filter(|s| s.1 != 0.0);
+    let range = range.filter(|s| s.0 != 0.0 || s.1 != 0.0);
     if max.contains(m) {
         return format!("{m} max {}", value(m, x));
     }
@@ -269,8 +269,9 @@ pub fn text(runs: &[Run], asked: &[(String, String)], summed: bool) -> String {
         (true, false) => ", median over records",
     };
     let cal: Vec<(f64, f64)> = runs.iter().map(Run::calibration).collect();
-    let inner = sum(cal.iter().map(|c| c.0)) / k as f64;
-    let outer = sum(cal.iter().map(|c| c.1)) / k as f64;
+    let denom = k.max(1) as f64;
+    let inner = sum(cal.iter().map(|c| c.0)) / denom;
+    let outer = sum(cal.iter().map(|c| c.1)) / denom;
     let ps = params(runs);
     let ps = ps.iter().map(|(n, xs)| {
         let xs: Vec<String> = xs.iter().map(param).collect();

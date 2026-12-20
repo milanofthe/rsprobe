@@ -131,7 +131,7 @@ A line carries the time of the clock, the same for every context of a process, a
 
 The threshold says what is recorded, a sink's level what it is shown: `.sink_at(Level::WARN, Stderr::default())` under a threshold of INFO keeps the scopes, so a warning is shown with its path, without the INFO messages.
 
-Formatting and the sinks run on the emitting thread. Their time is the noisy measure `emit` of the event's node and is taken out of `wall`, `busy` and `pool` of the spans open on that thread, so a profile does not change with the amount of output; the trace keeps the spans as the clock gave them. Of the events at WARN and above with the same site and text, a sink that writes for a reader (`Stderr`, the `log` bridge, the default of the `Sink` trait) gets the first, the tenth, the hundredth and so on, with the count appended (`small pivot (10 times)`); a `Buffer` gets every event, and the record has every count.
+Formatting and the sinks run on the emitting thread. Their time is the noisy measure `emit` of the event's node and is taken out of `wall`, `busy` and `pool` of the spans open on that thread, so a profile does not change with the amount of output; the trace keeps the spans as the clock gave them. Of the events at WARN and above with the same site and text, a sink that writes for a reader (`Stderr`, the default of the `Sink` trait) gets the first, the tenth, the hundredth and so on, with the count appended (`small pivot (10 times)`); a `Buffer` gets every event, and the record has every count.
 
 A host that must not be called from worker threads (a Python interpreter, a wasm host) attaches a `Buffer` and drains it on its own thread:
 

@@ -56,12 +56,14 @@ impl Guard {
         let (g, released) = uncounted(|| {
             THREAD.with(|t| {
                 let t = &mut *t.borrow_mut();
+                let id = shared.id;
                 let i = t.entry(&shared, via_handle);
-                let held = |e: &Entry| e.depth == 0 && e.live.is_some();
-                let other = t.entries.iter_mut().find(|e| held(e) && e.id != shared.id);
-                let released = other.and_then(|e| e.live.take());
                 t.entries[i].live.get_or_insert(shared);
-                (t.open(i, node, via_handle), released)
+                let g = t.open(i, node, via_handle);
+                let held = |e: &Entry| e.depth == 0 && e.live.is_some();
+                let other = t.entries.iter_mut().find(|e| held(e) && e.id != id);
+                let released = other.and_then(|e| e.live.take());
+                (g, released)
             })
         });
         drop(released);
@@ -81,16 +83,18 @@ impl Thread {
         let prev = self.cur;
         let prev_ctx = self.entries.get(prev.entry as usize).map_or(0, |p| p.id);
         let e = &mut self.entries[i];
-        e.depth += 1;
         e.base(node);
+        let (kind, start) = match !via_handle || e.times_tasks {
+            true => (Kind::Enter, (e.clock)()),
+            false => (Kind::Untimed, 0),
+        };
+        e.depth += 1;
+        e.scope_seq = e.scope_seq.wrapping_add(1);
         self.cur = Cur {
             entry: i as u32,
             node,
             via_handle,
-        };
-        let (kind, start) = match !via_handle || e.times_tasks {
-            true => (Kind::Enter, (e.clock)()),
-            false => (Kind::Untimed, 0),
+            seq: e.scope_seq,
         };
         Guard {
             prev_ctx,
@@ -108,7 +112,7 @@ impl Site {
     /// Enters a scope at this site; what [`scope!`](crate::scope) expands to.
     #[inline]
     pub fn scope(&'static self) -> Guard {
-        if self.level.0 > HIGHEST_LIVE_LEVEL.load(Relaxed) {
+        if self.level.0 == 0 || self.level.0 > HIGHEST_LIVE_LEVEL.load(Relaxed) {
             return Guard::IDLE;
         }
         THREAD.with(|t| {
@@ -117,12 +121,16 @@ impl Site {
                 return Guard::IDLE;
             };
             let prev = *cur;
-            cur.node = e.child(prev.node, id);
+            let child = e.child(prev.node, id);
+            let start = (e.clock)();
+            e.scope_seq = e.scope_seq.wrapping_add(1);
+            cur.node = child;
+            cur.seq = e.scope_seq;
             Guard {
                 prev_ctx: e.id,
                 cur: *cur,
                 prev,
-                start: (e.clock)(),
+                start,
                 emitting_ns_at_start: e.emitting_ns,
                 alloc_at_start: open(),
                 kind: Kind::Scope,
@@ -138,10 +146,6 @@ impl Drop for Guard {
         if self.cur.entry == NONE {
             return;
         }
-        let mem = match self.kind {
-            Kind::Switch | Kind::Untimed => [0; COUNTERS],
-            _ => close(&self.alloc_at_start),
-        };
         let released = THREAD.with(|t| {
             let Thread { cur, entries } = &mut *t.borrow_mut();
             let e = &mut entries[self.cur.entry as usize];
@@ -150,12 +154,16 @@ impl Drop for Guard {
                     return None;
                 }
                 if self.kind == Kind::Scope {
+                    let mem = close(&self.alloc_at_start);
                     self.add(e, mem);
                 }
-                *cur = self.prev;
+                if cur.seq == self.cur.seq || e.is_ancestor(self.cur.node, cur.node) {
+                    *cur = self.prev;
+                }
                 return None;
             }
             if self.kind == Kind::Enter {
+                let mem = close(&self.alloc_at_start);
                 self.add(e, mem);
             }
             *cur = self.prev;
@@ -266,7 +274,9 @@ impl Handle {
             {
                 let prev = *cur;
                 uncounted(|| e.base(self.node));
+                e.scope_seq = e.scope_seq.wrapping_add(1);
                 cur.node = self.node;
+                cur.seq = e.scope_seq;
                 let kind = Kind::Switch;
                 return Ok(Guard {
                     prev_ctx: e.id,

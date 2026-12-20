@@ -116,6 +116,27 @@ pub(crate) fn emit(
         return;
     }
     uncounted(|| {
+        struct DepthGuard(u64);
+        impl Drop for DepthGuard {
+            fn drop(&mut self) {
+                with_current(|_, e| {
+                    if e.id == self.0 && e.emitting_depth > 0 {
+                        e.emitting_depth -= 1;
+                    }
+                });
+            }
+        }
+        let outermost = with_current(|_, e| {
+            if e.id == shared.id {
+                let first = e.emitting_depth == 0;
+                e.emitting_depth += 1;
+                first
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+        let _depth = DepthGuard(shared.id);
         let clock = shared.cfg.clock;
         let begin = clock();
         let e = Event {
@@ -124,7 +145,7 @@ pub(crate) fn emit(
             module,
             file,
             line,
-            time: begin - shared.start,
+            time: begin.saturating_sub(shared.start),
             at: begin,
             label: lock(&shared.label).clone(),
             kind: kind(),
@@ -151,9 +172,21 @@ pub(crate) fn emit(
                 s.1.event(counted.as_ref().unwrap_or(&e), &path);
             }
         }
-        let ns = clock() - begin;
-        with_current(|_, e| e.emitting_ns += ns);
-        crate::time!(ERROR, "emit", ns);
+        if outermost {
+            let ns = clock().saturating_sub(begin);
+            let same = with_current(|_, entry| {
+                if entry.id == shared.id {
+                    entry.emitting_ns = entry.emitting_ns.saturating_add(ns);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+            if same {
+                crate::time!(ERROR, "emit", ns);
+            }
+        }
     })
 }
 
@@ -172,7 +205,8 @@ impl Run {
             (self.running, self.since_ns, self.any_passed) = (true, now_ns, false);
         }
         let closing = total > 0 && done >= total;
-        let pass = now_ns - self.since_ns >= interval_ns || (closing && self.any_passed);
+        let pass =
+            now_ns.saturating_sub(self.since_ns) >= interval_ns || (closing && self.any_passed);
         if pass {
             (self.since_ns, self.any_passed) = (now_ns, true);
         }
@@ -199,11 +233,11 @@ impl RunOfAllThreads {
         let clock = shared.cfg.clock;
         let not_closing = done < total;
         let from_ns = self.not_closing_passes_from_ns.load(Relaxed);
-        if not_closing && from_ns > 0 && clock() - shared.start < from_ns {
+        if not_closing && from_ns > 0 && clock().saturating_sub(shared.start) < from_ns {
             return false;
         }
         let mut run = lock(&self.run);
-        let now_ns_under_the_lock = clock() - shared.start;
+        let now_ns_under_the_lock = clock().saturating_sub(shared.start);
         let pass = run.pass(now_ns_under_the_lock, done, total, shared.cfg.progress);
         let from_ns = run.not_closing_passes_from_ns(shared.cfg.progress);
         self.not_closing_passes_from_ns.store(from_ns, Relaxed);
@@ -235,7 +269,7 @@ fn due(shared: &Arc<Shared>, site: u32, done: u64, total: u64) -> bool {
         let q = &mut p[i];
         match total {
             0 => {
-                let now_ns = (shared.cfg.clock)() - shared.start;
+                let now_ns = (shared.cfg.clock)().saturating_sub(shared.start);
                 let interval_ns = shared.cfg.progress;
                 q.run_without_a_total.pass(now_ns, done, total, interval_ns)
             }
@@ -275,7 +309,12 @@ impl Site {
     /// what [`error!`](crate::error) expands to.
     #[inline]
     pub fn event(&'static self, kind: impl FnOnce() -> Kind) {
-        let here = self.active(|cur, e, _| (e.shared().clone(), cur.node, e.thread));
+        let here = self
+            .active(|cur, e, _| {
+                (self.level <= Level::WARN || e.stream || self.level <= e.max_sink_level)
+                    .then(|| (e.shared().clone(), cur.node, e.thread))
+            })
+            .flatten();
         if let Some(here) = here {
             emit(here, (self.level, self.module, self.file, self.line), kind)
         }

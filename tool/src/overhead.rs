@@ -71,28 +71,24 @@ pub fn corrected(run: &Run) -> Corrected {
     let kids = children(nodes);
     let v = |i: usize, m: &str| nodes.vals[i].get(m);
     let ctx = |i: usize| v(i, CALLS) - v(i, WORKER_CALLS);
-    fn sum_down_to(
-        kids: &[Vec<usize>],
-        i: usize,
-        f: &dyn Fn(usize) -> f64,
-        stop: &dyn Fn(usize) -> bool,
-    ) -> f64 {
-        let deeper = |k: usize| {
-            if stop(k) {
-                0.0
-            } else {
-                sum_down_to(kids, k, f, stop)
-            }
-        };
-        sum(kids[i].iter().map(|&k| f(k) + deeper(k)))
-    }
     let entered = entered(nodes, &kids);
     let tasks = |i: usize| entered[i];
+    let n = nodes.vals.len();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(nodes.keys[i].len()));
+    let mut desc_ctx = vec![0.0; n];
+    let mut desc_worker = vec![0.0; n];
+    for &i in &order {
+        desc_ctx[i] = sum(kids[i].iter().map(|&k| ctx(k) + desc_ctx[k]));
+        desc_worker[i] = sum(kids[i]
+            .iter()
+            .map(|&k| v(k, WORKER_CALLS) + if tasks(k) { 0.0 } else { desc_worker[k] }));
+    }
     let fix = |x: f64, d: f64| if x == 0.0 { 0.0 } else { x - d };
     let mut out = nodes.clone();
     for (i, o) in out.vals.iter_mut().enumerate() {
-        let c = sum_down_to(&kids, i, &ctx, &|_| false);
-        let w = sum_down_to(&kids, i, &|k| v(k, WORKER_CALLS), &tasks);
+        let c = desc_ctx[i];
+        let w = desc_worker[i];
         let (bw, bp) = if tasks(i) { (0.0, w) } else { (w, 0.0) };
         let wall = fix(v(i, WALL), ctx(i) * inner + c * full);
         let busy = fix(v(i, BUSY), v(i, WORKER_CALLS) * inner + bw * full);

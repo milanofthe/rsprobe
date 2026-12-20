@@ -242,9 +242,27 @@ impl Display for Share {
                 return write!(w, "{p:.1} %");
             }
             let decimals_of_two_significant = (1 - r.log10().floor() as i32).max(1) as usize;
+            if decimals_of_two_significant <= 44 {
+                let mut b = StackText::new();
+                write!(b, "{r:.decimals_of_two_significant$}")?;
+                return write!(w, "{} %", b.as_str()?.trim_end_matches('0'));
+            }
             let mut b = StackText::new();
-            write!(b, "{r:.decimals_of_two_significant$}")?;
-            write!(w, "{} %", b.as_str()?.trim_end_matches('0'))
+            write!(b, "{r:.1e}")?;
+            let (mant, exp) = b.as_str()?.split_once('e').ok_or(fmt::Error)?;
+            let zeros = (-exp.parse::<i32>().map_err(|_| fmt::Error)? - 1).max(0) as usize;
+            let bytes = mant.as_bytes();
+            let d1 = *bytes.first().ok_or(fmt::Error)? as char;
+            let d2 = bytes.get(2).copied().unwrap_or(b'0') as char;
+            w.write_str("0.")?;
+            for _ in 0..zeros {
+                w.write_char('0')?;
+            }
+            w.write_char(d1)?;
+            if d2 != '0' {
+                w.write_char(d2)?;
+            }
+            w.write_str(" %")
         })
     }
 }

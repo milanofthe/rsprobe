@@ -22,8 +22,10 @@ pub fn points(runs: &[Run], by: &str) -> Result<Vec<(f64, Nodes)>> {
     let mut groups: Vec<(f64, Vec<Nodes>)> = Vec::new();
     for r in runs {
         let x = r.record.params.iter().find(|p| p.0 == by).map(|p| &p.1);
-        let Some(&Param::Num(x)) = x.filter(|x| matches!(x, Param::Num(v) if v.is_finite())) else {
-            return Err(format!("{}: no numeric parameter '{by}'", r.file));
+        let Some(&Param::Num(x)) =
+            x.filter(|x| matches!(x, Param::Num(v) if v.is_finite() && *v > 0.0))
+        else {
+            return Err(format!("{}: no positive numeric parameter '{by}'", r.file));
         };
         match groups.iter_mut().find(|g| g.0 == x) {
             Some(g) => g.1.push(corrected(r).0),

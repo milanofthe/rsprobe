@@ -19,6 +19,7 @@ impl Json {
         let mut p = Parser {
             b: text.as_bytes(),
             i: 0,
+            depth: 0,
         };
         let v = p.value()?;
         p.ws();
@@ -67,9 +68,12 @@ impl Json {
     }
 }
 
+const MAX_DEPTH: usize = 256;
+
 struct Parser<'a> {
     b: &'a [u8],
     i: usize,
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -111,7 +115,11 @@ impl Parser<'_> {
     }
 
     fn value(&mut self) -> Result<Json> {
+        if self.depth >= MAX_DEPTH {
+            return Err(self.err("nesting too deep"));
+        }
         if self.eat("{") {
+            self.depth += 1;
             let member = |p: &mut Self| {
                 let k = p.string()?;
                 if !p.eat(":") {
@@ -119,10 +127,15 @@ impl Parser<'_> {
                 }
                 Ok((k, p.value()?))
             };
-            return self.list("}", member).map(Json::Obj);
+            let res = self.list("}", member).map(Json::Obj);
+            self.depth -= 1;
+            return res;
         }
         if self.eat("[") {
-            return self.list("]", Self::value).map(Json::Arr);
+            self.depth += 1;
+            let res = self.list("]", Self::value).map(Json::Arr);
+            self.depth -= 1;
+            return res;
         }
         for (word, v) in [
             ("null", Json::Null),
@@ -166,6 +179,7 @@ impl Parser<'_> {
                     .b
                     .get(self.i)
                     .ok_or_else(|| self.err("unterminated string"))?,
+                c if c < 0x20 => return Err(self.err("unescaped control character")),
                 c => {
                     out.push(c);
                     continue;
@@ -198,8 +212,11 @@ impl Parser<'_> {
         if (0xd800..0xdc00).contains(&u) && self.b[self.i..].starts_with(b"\\u") {
             self.i += 2;
             let low = hex(self)?;
+            if !(0xdc00..0xe000).contains(&low) {
+                return Err(self.err("invalid low surrogate"));
+            }
             return Ok(
-                char::from_u32(0x10000 + ((u - 0xd800) << 10) + (low & 0x3ff))
+                char::from_u32(0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00))
                     .unwrap_or('\u{fffd}'),
             );
         }

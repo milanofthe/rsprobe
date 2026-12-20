@@ -376,11 +376,22 @@ pub fn read(file: &str, text: &str) -> Result<Run> {
         });
     }
     if nodes.is_empty()
-        || nodes
-            .iter()
-            .any(|n| n.parent.is_some_and(|p| p as usize >= nodes.len()))
+        || nodes.iter().enumerate().any(|(i, n)| {
+            n.parent.is_some_and(|p| p as usize >= nodes.len()) || (i == 0 && n.parent.is_some())
+        })
     {
         return Err("no root, or a node with an unknown parent".into());
+    }
+    for i in 0..nodes.len() {
+        let mut at = nodes[i].parent;
+        let mut steps = nodes.len();
+        while let Some(p) = at {
+            if steps == 0 {
+                return Err(format!("node {i}: parent cycle"));
+            }
+            at = nodes[p as usize].parent;
+            steps -= 1;
+        }
     }
     let list = |k| doc.get(k).map_or(Ok(&[][..]), |_| get(&doc, k, Json::arr));
     let per_thread = list("per_thread")?.iter().map(|t| {

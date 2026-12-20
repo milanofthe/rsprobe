@@ -17,7 +17,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly --profile minimal --component miri,rust-src
-      - run: cargo +nightly miri test --features on --test hold
+      - run: |
+          cargo +nightly miri test --features on --test hold --test tree --test kinds --test memory --test heap
+          cargo +nightly miri test --features alloc --test memory --test alloc
         env:
           MIRIFLAGS: -Zmiri-ignore-leaks
           RUSTC_WRAPPER: ""

@@ -268,3 +268,55 @@ fn a_task_in_a_context_at_warn_records_its_scopes_and_not_its_timing() {
         assert!(!json.contains(&format!("\"{m}\"")), "{m} in {json}");
     }
 }
+
+#[test]
+fn add_dropping_guard_and_context_in_value_is_safe() {
+    let ctx = Context::new();
+    let on = ctx.enter();
+    let mut cell = Some((on, ctx));
+    add!("x", {
+        drop(cell.take());
+        1u64
+    });
+}
+
+#[test]
+fn out_of_order_scope_drops_do_not_strand_current_node() {
+    let ctx = Context::new();
+    {
+        let _on = ctx.enter();
+        let a = scope!("a");
+        let b = scope!("b");
+        drop(a);
+        drop(b);
+        let _c = scope!("c");
+    }
+    let r = ctx.record();
+    assert!(r.find(&["c"]).is_some(), "c must sit under root");
+    assert!(r.find(&["a", "c"]).is_none());
+}
+
+#[test]
+fn panicking_clock_leaves_context_state_clean() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static FAIL: AtomicBool = AtomicBool::new(false);
+    fn flaky_clock() -> u64 {
+        if FAIL.load(Relaxed) {
+            panic!("clock failure");
+        }
+        100
+    }
+    let ctx = Context::builder().clock(flaky_clock).build();
+    let _on = ctx.enter();
+    FAIL.store(true, Relaxed);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _s = scope!("failing");
+    }));
+    FAIL.store(false, Relaxed);
+    let _ok = scope!("after");
+    drop(_ok);
+    drop(_on);
+    let r = ctx.record();
+    assert!(r.find(&["after"]).is_some());
+    assert!(r.find(&["failing", "after"]).is_none());
+}
