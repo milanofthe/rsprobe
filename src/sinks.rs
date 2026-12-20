@@ -120,6 +120,7 @@ fn style(level: Level) -> &'static str {
 
 impl Sink for Stderr {
     fn event(&self, e: &Event, path: &Path) {
+        use std::fmt::Write as _;
         let mut w = std::io::stderr().lock();
         let terminal = w.is_terminal();
         let clear = match self.progress_line_open.swap(false, Relaxed) {
@@ -134,7 +135,18 @@ impl Sink for Stderr {
         let progress_line_open = terminal && matches!(e.kind, Kind::Progress { .. });
         self.progress_line_open.store(progress_line_open, Relaxed);
         let end = if progress_line_open { "" } else { "\n" };
-        let _ = write!(w, "{clear}{on}{}{off}{end}", e.line(path));
+        let mut buf = String::new();
+        let _ = write!(buf, "{clear}{on}{}{off}{end}", e.line(path));
+        let _ = w.write_all(buf.as_bytes());
+    }
+}
+
+impl Drop for Stderr {
+    fn drop(&mut self) {
+        if *self.progress_line_open.get_mut() {
+            let mut w = std::io::stderr().lock();
+            let _ = w.write_all(b"\n");
+        }
     }
 }
 

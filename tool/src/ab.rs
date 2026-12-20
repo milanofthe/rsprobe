@@ -196,6 +196,7 @@ pub fn run(
         for (k, order) in schedule.iter().enumerate().take(to).skip(done) {
             let names: Vec<&str> = order.iter().map(|a| a.0).collect();
             println!("round {}/{rounds} order {}", k + 1, names.join(" "));
+            let _ = std::io::Write::flush(&mut std::io::stdout());
             for (c, args) in cases {
                 for (arm, cmd) in order {
                     let path = dir(c, arm).join(format!("{k:04}.json"));
@@ -221,6 +222,7 @@ pub fn run(
                     };
                     let ns = t.elapsed().as_nanos() as f64;
                     println!("round {}/{rounds} {case}{arm:<2} {}", k + 1, time(ns));
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
             }
         }

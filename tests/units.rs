@@ -93,3 +93,11 @@ fn width_and_alignment() {
     assert_eq!(format!("{:<8}|", count(2000.0)), "2,000   |");
     assert_eq!(format!("{:>8}", share(0.001)), "   0.1 %");
 }
+
+#[test]
+fn tiny_and_non_finite_shares_format_without_panic() {
+    let tiny = share(1e-48).to_string();
+    assert!(tiny.starts_with("0.000") && tiny.ends_with("1 %"), "{tiny}");
+    assert_eq!(share(f64::NAN).to_string(), "NaN");
+    assert_eq!(share(f64::INFINITY).to_string(), "inf");
+}

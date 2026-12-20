@@ -62,7 +62,7 @@ impl Stream {
                 format_args!(
                     "\"ph\":\"X\",\"name\":{},\"ts\":{},\"dur\":{},\"args\":{{\"node\":{node},\"parent\":{}}}",
                     Str(name(node)),
-                    NsAsUs(start - origin),
+                    NsAsUs(start.saturating_sub(origin)),
                     NsAsUs(dur),
                     opt(parent(node))
                 ),
@@ -77,7 +77,7 @@ impl Stream {
                 format_args!(
                     "\"ph\":\"C\",\"name\":{},\"ts\":{},\"args\":{{{}:{value}}}",
                     Str(measure(site)),
-                    NsAsUs(time - origin),
+                    NsAsUs(time.saturating_sub(origin)),
                     Str(&format!("{} {t}", name(node)))
                 ),
             ),

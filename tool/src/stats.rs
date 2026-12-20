@@ -24,7 +24,11 @@ pub fn sum(xs: impl IntoIterator<Item = f64>) -> f64 {
 /// The median; the mean of the middle two for an even count.
 pub fn median(xs: &[f64]) -> f64 {
     let mut s = xs.to_vec();
-    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    s.sort_by(f64::total_cmp);
+    sorted_median(&s)
+}
+
+fn sorted_median(s: &[f64]) -> f64 {
     let k = s.len() / 2;
     match s.len() % 2 {
         _ if s.is_empty() => f64::NAN,
@@ -94,6 +98,9 @@ fn interval_rank(p: &[f64]) -> (usize, f64) {
 /// signed-rank statistic T+, the number of the 2^n sign patterns with each
 /// rank sum, built by adding the ranks one at a time.
 pub fn signed_rank(n: usize) -> (usize, f64) {
+    if n == 0 {
+        return (1, 0.0);
+    }
     let m = n * (n + 1) / 2;
     let mut p = vec![0.0; m + 1];
     p[0] = 1.0;
@@ -112,6 +119,9 @@ pub fn signed_rank(n: usize) -> (usize, f64) {
 /// P_{m,k-1}(u), by whether the largest value is in the first group, and
 /// P_{0,k} = P_{m,0} puts all mass on U = 0.
 pub fn mann_whitney(m: usize, k: usize) -> (usize, f64) {
+    if m == 0 || k == 0 {
+        return (1, 0.0);
+    }
     let mut row: Vec<Vec<f64>> = (0..=k).map(|_| vec![1.0]).collect();
     for i in 1..=m {
         let mut next: Vec<Vec<f64>> = vec![vec![1.0]];
@@ -152,15 +162,16 @@ pub fn mann_whitney(m: usize, k: usize) -> (usize, f64) {
 /// there than at 5 (the numbers are in the pull request that introduced
 /// this function).
 pub fn paired_ratio(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
-    paired_interval(&log_ratios(a, b))
+    let d = log_ratios(a, b);
+    paired_interval(&d, signed_rank(d.len()).0)
 }
 
-fn paired_interval(d: &[f64]) -> (f64, f64, f64) {
+fn paired_interval(d: &[f64], rank: usize) -> (f64, f64, f64) {
     let mut walsh = Vec::with_capacity(d.len() * (d.len() + 1) / 2);
     for (i, x) in d.iter().enumerate() {
         walsh.extend(d[i..].iter().map(|y| 0.5 * (x + y)));
     }
-    ends(walsh, signed_rank(d.len()).0)
+    ends(walsh, rank)
 }
 
 /// The ratio b_i / a_i of n rounds of a two-period crossover, where `ab[i]`
@@ -174,17 +185,18 @@ fn paired_interval(d: &[f64]) -> (f64, f64, f64) {
 /// [`mann_whitney`], as ratios. The coverage is exact where the c of each
 /// group are independent and of one shape.
 pub fn crossover_ratio(a: &[f64], b: &[f64], ab: &[bool]) -> (f64, f64, f64) {
-    crossover_interval(&log_ratios(a, b), ab)
+    let d = log_ratios(a, b);
+    let m = ab.iter().take(d.len()).filter(|x| **x).count();
+    crossover_interval(&d, ab, mann_whitney(m, d.len() - m).0)
 }
 
-fn crossover_interval(d: &[f64], ab: &[bool]) -> (f64, f64, f64) {
+fn crossover_interval(d: &[f64], ab: &[bool], rank: usize) -> (f64, f64, f64) {
     let group = |first: bool| (0..d.len()).filter(move |&i| ab[i] == first);
     let mut shifts = Vec::new();
     for j in group(true) {
         shifts.extend(group(false).map(|k| 0.5 * (d[j] + d[k])));
     }
-    let m = ab.iter().filter(|x| **x).count();
-    ends(shifts, mann_whitney(m, d.len() - m).0)
+    ends(shifts, rank)
 }
 
 pub(crate) fn log_ratios(a: &[f64], b: &[f64]) -> Vec<f64> {
@@ -192,9 +204,13 @@ pub(crate) fn log_ratios(a: &[f64], b: &[f64]) -> Vec<f64> {
 }
 
 fn ends(mut xs: Vec<f64>, c: usize) -> (f64, f64, f64) {
-    xs.sort_by(|x, y| x.total_cmp(y));
+    if xs.is_empty() {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+    xs.sort_by(f64::total_cmp);
     let m = xs.len();
-    (median(&xs).exp(), xs[c - 1].exp(), xs[m - c].exp())
+    let c = c.clamp(1, m);
+    (sorted_median(&xs).exp(), xs[c - 1].exp(), xs[m - c].exp())
 }
 
 /// How a comparison analyses its pairs: as paired ratios, or as a
@@ -230,25 +246,30 @@ impl Design {
     /// B/A over the pairs with its interval: [`paired_ratio`] or
     /// [`crossover_ratio`].
     pub fn ratio(&self, a: &[f64], b: &[f64]) -> (f64, f64, f64) {
-        self.interval(&log_ratios(a, b))
+        let d = log_ratios(a, b);
+        self.interval_with_rank(&d, self.rank_and_coverage(d.len()).0)
     }
 
-    pub(crate) fn interval(&self, d: &[f64]) -> (f64, f64, f64) {
+    pub(crate) fn rank_and_coverage(&self, n: usize) -> (usize, f64) {
         match self {
-            Design::Paired => paired_interval(d),
-            Design::Crossover(ab) => crossover_interval(d, ab),
+            Design::Paired => signed_rank(n),
+            Design::Crossover(ab) => {
+                let m = ab.iter().take(n).filter(|x| **x).count();
+                mann_whitney(m, n - m)
+            }
+        }
+    }
+
+    pub(crate) fn interval_with_rank(&self, d: &[f64], rank: usize) -> (f64, f64, f64) {
+        match self {
+            Design::Paired => paired_interval(d, rank),
+            Design::Crossover(ab) => crossover_interval(d, ab, rank),
         }
     }
 
     /// The coverage of the interval at n pairs.
     pub fn coverage(&self, n: usize) -> f64 {
-        match self {
-            Design::Paired => signed_rank(n).1,
-            Design::Crossover(ab) => {
-                let m = ab.iter().filter(|x| **x).count();
-                mann_whitney(m, n - m).1
-            }
-        }
+        self.rank_and_coverage(n).1
     }
 
     /// The smallest p-value that [`Design::max_t`] can give at n pairs where
@@ -256,7 +277,9 @@ impl Design {
     /// 1 / C(n, m) as a crossover with m rounds AB (1/32 at 5 pairs, 1/70 as
     /// a crossover of 4 and 4 rounds, 1/252 of 5 and 5).
     pub fn least_p(&self, n: usize) -> f64 {
-        enumerated_rearrangements(n, self.labels()).map_or(0.0, |c| 1.0 / c as f64)
+        rearrangements(n, self.labels())
+            .filter(|&c| c > 0)
+            .map_or(0.0, |c| 1.0 / c as f64)
     }
 
     fn labels(&self) -> Option<usize> {
@@ -329,16 +352,23 @@ fn ranked(e: Vec<f64>, signed: bool) -> Vec<(f64, bool)> {
     ranks
 }
 
-fn enumerated_rearrangements(n: usize, labels: Option<usize>) -> Option<u64> {
+fn rearrangements(n: usize, labels: Option<usize>) -> Option<u64> {
     match labels {
         None => (n < 64).then(|| 1u64 << n),
-        Some(k) => (0..k)
-            .try_fold(1u128, |c, i| {
-                c.checked_mul((n - i) as u128).map(|c| c / (i + 1) as u128)
-            })
-            .and_then(|c| u64::try_from(c).ok()),
+        Some(k) if k <= n => {
+            let k = k.min(n - k);
+            (0..k)
+                .try_fold(1u128, |c, i| {
+                    c.checked_mul((n - i) as u128).map(|c| c / (i + 1) as u128)
+                })
+                .and_then(|c| u64::try_from(c).ok())
+        }
+        Some(_) => Some(0),
     }
-    .filter(|&c| n < 64 && c <= EXACT_PATTERNS)
+}
+
+fn enumerated_rearrangements(n: usize, labels: Option<usize>) -> Option<u64> {
+    rearrangements(n, labels).filter(|&c| n < 64 && c <= EXACT_PATTERNS)
 }
 
 fn max_t(h: &[Vec<(f64, bool)>], observed: &[bool], labels: Option<usize>) -> Vec<f64> {
@@ -442,5 +472,9 @@ pub fn power_fit(n: &[f64], y: &[f64]) -> (f64, f64, i32, f64) {
 
 /// d log y / d log n of c n^p log^q(n) at n.
 pub fn local_exponent(p: f64, q: i32, n: f64) -> f64 {
-    p + q as f64 / n.ln()
+    if q == 0 {
+        p
+    } else {
+        p + q as f64 / n.ln()
+    }
 }

@@ -90,3 +90,19 @@ fn no_allocation_omits_the_measures() {
     assert!(!r.measures.iter().any(|m| m.0 == "bytes"));
     assert_eq!(r.nodes[1].values.len(), 3);
 }
+
+#[test]
+fn out_of_order_drop_after_free_does_not_wrap_peak() {
+    let ctx = Context::new();
+    let held = black_box(Box::new([1u8; 4096]));
+    {
+        let _on = ctx.enter();
+        let a = scope!("a");
+        drop(held);
+        let b = scope!("b");
+        drop(a);
+        drop(b);
+    }
+    let r = ctx.record();
+    assert_eq!(get(&r, &["a"], "peak"), 0);
+}

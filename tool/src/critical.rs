@@ -68,26 +68,31 @@ pub fn load(path: &str) -> Result<Vec<Span>> {
 /// A path of scope names from the root.
 pub type Names = Vec<String>;
 
-fn paths(spans: &[Span]) -> Map<u64, Names> {
+fn paths(spans: &[Span]) -> Result<Map<u64, Names>> {
     let mut names: Map<u64, (&str, Option<u64>)> = Map::default();
     for s in spans {
         *names.entry(s.node, || (&s.name, s.parent)) = (&s.name, s.parent);
     }
-    let path = |mut n: u64| {
+    let path = |mut n: u64| -> Result<Names> {
         let mut p = Names::new();
+        let mut steps = names.keys.len();
         while let Some(&(name, Some(up))) = names.get(&n) {
+            if steps == 0 {
+                return Err(format!("node {n}: parent cycle in trace"));
+            }
             p.push(name.to_string());
             n = up;
+            steps -= 1;
         }
         p.reverse();
-        p
+        Ok(p)
     };
     let mut out = Map::default();
-    names
-        .keys
-        .iter()
-        .for_each(|&n| _ = out.entry(n, || path(n)));
-    out
+    for &n in &names.keys {
+        let p = path(n)?;
+        let _ = out.entry(n, || p);
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -152,7 +157,7 @@ pub struct Critical {
 /// Per chosen instance (the longest span of the node at path `node`, a/b,
 /// else the longest of each top-level scope) its chain to `depth` levels.
 pub fn critical(spans: &[Span], node: Option<&str>, depth: usize) -> Result<Vec<Critical>> {
-    let at = paths(spans);
+    let at = paths(spans)?;
     let path = |s: &Span| at.get(&s.node).cloned().unwrap_or_default();
     let mut order: Vec<usize> = (0..spans.len()).collect();
     order.sort_by_key(|&i| spans[i].start);
@@ -192,7 +197,10 @@ pub fn critical(spans: &[Span], node: Option<&str>, depth: usize) -> Result<Vec<
         });
         let Some(inst) = longest else { continue };
         let (mut rows, mut totals) = (Vec::new(), Map::<Names, i64>::default());
-        let mut depth_first_stack = vec![(inst, Rc::new(within(inst)), 0usize, 1usize)];
+        let mut depth_first_stack = match depth {
+            0 => Vec::new(),
+            _ => vec![(inst, Rc::new(within(inst)), 0usize, 1usize)],
+        };
         while let Some((el, elements, i, level)) = depth_first_stack.pop() {
             let Some(&e) = elements.get(i) else { continue };
             depth_first_stack.push((el, Rc::clone(&elements), i + 1, level));

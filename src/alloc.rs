@@ -141,8 +141,10 @@ pub(crate) fn close(at: &[u64; COUNTERS]) -> [u64; COUNTERS] {
         if let ([b, a, f, high], [b0, a0, f0, high0], [.., mark]) =
             (&mut d[..], &at[..], c.as_slice())
         {
-            mark.set((*high as i64).max(*high0 as i64) as u64);
-            *high = high.wrapping_sub(b0.wrapping_sub(*f0));
+            let peak_live = *high as i64;
+            let start_live = b0.wrapping_sub(*f0) as i64;
+            mark.set(peak_live.max(*high0 as i64) as u64);
+            *high = peak_live.saturating_sub(start_live).max(0) as u64;
             *b = b.wrapping_sub(*b0);
             *a = a.wrapping_sub(*a0);
             *f = f.wrapping_sub(*f0);
@@ -152,12 +154,16 @@ pub(crate) fn close(at: &[u64; COUNTERS]) -> [u64; COUNTERS] {
 }
 
 pub(crate) fn uncounted<T>(f: impl FnOnce() -> T) -> T {
-    let before = counts();
-    let r = f();
-    if cfg!(feature = "alloc") {
-        let _ = COUNTS.try_with(|c| c.iter().zip(before).for_each(|(c, v)| c.set(v)));
+    struct Restore([u64; COUNTERS]);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if cfg!(feature = "alloc") {
+                let _ = COUNTS.try_with(|c| c.iter().zip(self.0).for_each(|(c, v)| c.set(v)));
+            }
+        }
     }
-    r
+    let _restore = Restore(counts());
+    f()
 }
 
 impl<A, const TRACK: bool> Alloc<A, TRACK> {
@@ -176,8 +182,10 @@ impl<A, const TRACK: bool> Alloc<A, TRACK> {
             if added > freed {
                 let delta = added - freed;
                 let live = self.live.fetch_add(delta, Relaxed).wrapping_add(delta);
-                self.peak.fetch_max(live, Relaxed);
-            } else {
+                if live > self.peak.load(Relaxed) {
+                    self.peak.fetch_max(live, Relaxed);
+                }
+            } else if freed > added {
                 self.live.fetch_sub(freed - added, Relaxed);
             }
         }

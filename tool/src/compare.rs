@@ -84,10 +84,11 @@ pub fn compare(a: &[Run], b: &[Run], order: Option<Vec<bool>>) -> Comparison {
     noisy.retain(|m| !timed.contains(m));
     let all: Vec<&Corrected> = ca.iter().chain(&cb).collect();
     let design = Design::of(order, pairs);
+    let (rank, coverage) = design.rank_and_coverage(pairs);
     let mut out = Comparison {
         rounds: (a.len(), b.len()),
         pairs,
-        coverage: design.coverage(pairs),
+        coverage,
         design,
         by_round: a.len() == b.len() && a.iter().zip(b).all(|(x, y)| file_name(x) == file_name(y)),
         ..Comparison::default()
@@ -154,7 +155,7 @@ pub fn compare(a: &[Run], b: &[Run], order: Option<Vec<bool>>) -> Comparison {
                 row.verdict = "zero in a pair";
             } else if pairs >= MIN_ROUNDS {
                 row.d = log_ratios(va, vb);
-                let (r, lo, hi) = out.design.interval(&row.d);
+                let (r, lo, hi) = out.design.interval_with_rank(&row.d, rank);
                 row.verdict = match () {
                     _ if lo > 1.0 + MIN_EFFECT => "slower",
                     _ if hi < 1.0 / (1.0 + MIN_EFFECT) => "faster",

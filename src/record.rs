@@ -98,7 +98,7 @@ pub struct ThreadNodes {
 pub struct Record {
     /// Parameters of the run in the order they were first set.
     pub params: Vec<(String, Param)>,
-    /// Scope cost timed at context creation.
+    /// Scope cost timed when the record is taken.
     pub calibration: Calibration,
     /// Number of threads that entered the context.
     pub threads: u32,
@@ -128,6 +128,7 @@ impl Record {
         let site = |n: &Node| self.sites.iter().find(|s| Some(s.0) == n.site).map(|s| s.1);
         let up = |n: &u32| self.nodes[*n as usize].parent;
         let mut path: Vec<_> = std::iter::successors(Some(node), up)
+            .take(self.nodes.len())
             .filter_map(|n| site(&self.nodes[n as usize]))
             .collect();
         path.reverse();
