@@ -13,6 +13,8 @@ fn macros_expand_to_nothing() {
     let _on = ctx.enter();
     let s = scope!("a");
     let t = scope!(DEBUG, "b");
+    assert!(!rsprobe::active!());
+    assert!(!rsprobe::active!(DEBUG));
     assert_eq!(std::mem::size_of_val(&s) + std::mem::size_of_val(&t), 0);
     add!("n", evaluated());
     add!(DEBUG, "n", evaluated());
