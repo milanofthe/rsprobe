@@ -258,12 +258,12 @@ macro_rules! active {
     ($level:ident) => {
         $crate::on_or!(
             { $crate::site!($level, "").is_active() }
-            {
+            {{
                 if false {
                     let _: $crate::Level = $crate::Level::$level;
                 }
                 false
-            }
+            }}
         )
     };
 }
